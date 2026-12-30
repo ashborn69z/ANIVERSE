@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+# Sitemap location is emitted by scripts/indexing/prerender.mjs into dist/sitemap.xml
+# with the deployment's absolute site URL (see README: Deployment).
