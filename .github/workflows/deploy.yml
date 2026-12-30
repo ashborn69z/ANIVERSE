@@ -20,6 +20,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      # Enables GitHub Pages for this repo if it is not already enabled, using
+      # the workflow token (needs pages: write + id-token: write above). Without
+      # this, the deploy job fails with "Pages site not found" on a fresh repo.
+      # continue-on-error keeps the build going if the site already exists and
+      # the enablement call is refused.
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+        continue-on-error: true
+        with:
+          enablement: true
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
