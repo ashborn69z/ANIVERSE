@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.data-staging/
+.cache/
+coverage/
+*.log
+.DS_Store
+.env
+.env.local
+.data-cache/

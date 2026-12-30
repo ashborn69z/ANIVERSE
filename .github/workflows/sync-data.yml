@@ -1,0 +1,88 @@
+name: Sync AniList Data (Scheduled)
+
+# Every 12 hours: refresh the catalogue from the public AniList GraphQL API,
+# validate it, commit the new dataset if it changed, then rebuild + redeploy.
+# New announcements / upcoming releases therefore update without anyone
+# visiting the site. GitHub disables schedules on forks and after 60 days
+# of repository inactivity — see README "Scheduled sync" notes.
+on:
+  schedule:
+    - cron: '0 */12 * * *'
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: 'Reason for manual sync'
+        required: false
+        default: 'Manual synchronization'
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: aniverse-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Synchronize dataset from AniList
+        run: npm run sync
+      - name: Validate dataset (fails the run before anything is committed)
+        run: npm run validate
+      - name: Run tests
+        run: npm test
+      - name: Commit refreshed dataset
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data
+          if git diff --cached --quiet; then
+            echo "No dataset changes in this sync."
+          else
+            git commit -m "chore(data): automated AniList sync $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            git push
+          fi
+      - name: Compute Pages base path
+        id: basepath
+        shell: bash
+        run: |
+          REPO_NAME="${{ github.event.repository.name }}"
+          OWNER="${{ github.repository_owner }}"
+          if [[ "$REPO_NAME" == *.github.io ]]; then
+            echo "base=/" >> "$GITHUB_OUTPUT"
+            echo "site_url=https://${OWNER}.github.io/" >> "$GITHUB_OUTPUT"
+          else
+            echo "base=/${REPO_NAME}/" >> "$GITHUB_OUTPUT"
+            echo "site_url=https://${OWNER}.github.io/${REPO_NAME}/" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build production site
+        env:
+          VITE_BASE_PATH: ${{ steps.basepath.outputs.base }}
+        run: npm run build
+      - name: Prerender SEO shells, sitemap and SPA fallback
+        env:
+          ANIVERSE_SITE_URL: ${{ steps.basepath.outputs.site_url }}
+        run: npm run prerender
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
