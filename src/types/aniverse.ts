@@ -217,6 +217,8 @@ export interface AppSettings {
 /** The Sky: one entry per public title, in a compact wire format. */
 export interface SkyStar {
   id: number;
+  /** Release year; 0 when the source has none. */
+  year?: number;
   x: number;
   y: number;
   /** rendered radius, scaled from popularity */

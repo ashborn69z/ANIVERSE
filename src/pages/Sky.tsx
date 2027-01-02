@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Link2, Move, Footprints, Plus, RotateCcw, Trash2, X, ZoomIn, ZoomOut, Download } from 'lucide-react';
+import { Clock, Link2, Move, Footprints, Pause, Play, Plus, RotateCcw, Trash2, X, ZoomIn, ZoomOut, Download } from 'lucide-react';
 import { dataStore } from '../services/dataService';
 import { loadSky } from '../utils/sky';
 import { useApp } from '../context/AppContext';
@@ -240,6 +240,9 @@ export function Sky() {
   const [pathStart, setPathStart] = useState<SkyStar | null>(null);
   const [pathEnd, setPathEnd] = useState<SkyStar | null>(null);
   const [copied, setCopied] = useState(false);
+  const [timeline, setTimeline] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [year, setYear] = useState(0);
 
   const view = useRef({ scale: 1, tx: 0, ty: 0, fitted: false });
   const drag = useRef({ active: false, moved: false, x: 0, y: 0 });
@@ -247,6 +250,8 @@ export function Sky() {
   const frame = useRef(0);
   const personalRef = useRef<PersonalConstellation[]>([]);
   const overlayRef = useRef<PersonalConstellation | null>(null);
+  // read by the renderer without re-creating the draw callback every frame
+  const eraRef = useRef({ on: false, year: 9999, ceiling: 9999 });
 
   personalRef.current = personal;
 
@@ -298,6 +303,73 @@ export function Sky() {
     if (!a || !b || a.id === b.id) return null;
     return { from: a, to: b };
   }, [sky]);
+
+  // --- time machine -----------------------------------------------------------
+  // The catalogue carries 60+ years of release dates; replaying them shows the
+  // medium catching fire: 16 titles by 1963, 7,901 by 2026.
+  const timelineStats = useMemo(() => {
+    if (!sky) return null;
+    let min = Infinity;
+    let max = -Infinity;
+    for (const s of sky.stars) {
+      const y = s.year || 0;
+      if (!y) continue;
+      if (y < min) min = y;
+      if (y > max) max = y;
+    }
+    if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
+    const span = max - min + 1;
+    const perYear = new Uint16Array(span);
+    const perYearCluster = new Uint16Array(span * sky.clusters.length);
+    let undated = 0;
+    for (const s of sky.stars) {
+      const y = s.year || 0;
+      if (!y) { undated += 1; continue; }
+      perYear[y - min] += 1;
+      perYearCluster[(y - min) * sky.clusters.length + s.c] += 1;
+    }
+    const cumulative = new Uint16Array(span);
+    let running = 0;
+    for (let i = 0; i < span; i += 1) { running += perYear[i]; cumulative[i] = running; }
+    return { min, max, span, perYear, perYearCluster, cumulative, undated };
+  }, [sky]);
+
+  // playback: about four years a second, pausing at the end
+  useEffect(() => {
+    if (!playing || !timelineStats) return undefined;
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      // clamp: a backgrounded tab returns with minutes of wall clock on the
+      // first frame, and the replay must not teleport to the end
+      const dt = Math.min(64, Math.max(0, now - last));
+      last = now;
+      setYear((y) => {
+        const next = y + dt * 0.0042;
+        if (next >= timelineStats.max) { setPlaying(false); return timelineStats.max; }
+        return next;
+      });
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing, timelineStats]);
+
+  const eraYear = Math.floor(year);
+  const eraReadout = useMemo(() => {
+    if (!timelineStats || !sky) return null;
+    const idx = Math.max(0, Math.min(timelineStats.span - 1, eraYear - timelineStats.min));
+    const lit = timelineStats.cumulative[idx] + (eraYear >= timelineStats.max ? timelineStats.undated : 0);
+    const thisYear = timelineStats.perYear[idx];
+    let bestCluster = 0;
+    let bestCount = -1;
+    for (let c = 0; c < sky.clusters.length; c += 1) {
+      const v = timelineStats.perYearCluster[idx * sky.clusters.length + c];
+      if (v > bestCount) { bestCount = v; bestCluster = c; }
+    }
+    return { lit, thisYear, cluster: sky.clusters[bestCluster], bestCount };
+  }, [timelineStats, sky, eraYear]);
+
 
   const indexById = useMemo(() => new Map(stars.map((s, i) => [s.id, i])), [stars]);
 
@@ -537,20 +609,39 @@ export function Sky() {
     // stars, additively blended so dense regions glow like real nebulae
     ctx.globalCompositeOperation = 'lighter';
     const margin = 24;
+    // The time machine replays the catalogue: stars not yet released are drawn as
+    // a faint skeleton, and the ones that have just ignited flare for two years.
+    const era = eraRef.current;
     for (const s of sky.stars) {
       const p = toScreen(s.x, s.y);
       if (p.x < -margin || p.y < -margin || p.x > w + margin || p.y > h + margin) continue;
       const sprite = sprites.get(s.c);
       if (!sprite) continue;
       const size = Math.max(3, s.r * 2.9 * Math.max(v.scale, 0.28));
-      ctx.globalAlpha = 0.34 + s.b * 0.62;
-      ctx.drawImage(sprite, p.x - size / 2, p.y - size / 2, size, size);
+      let alpha = 0.34 + s.b * 0.62;
+      let drawSize = size;
+      if (era.on) {
+        const born = s.year || era.ceiling; // undated titles join at the end
+        if (born > era.year) {
+          ctx.globalAlpha = 0.05;
+          ctx.drawImage(sprite, p.x - size * 0.4, p.y - size * 0.4, size * 0.8, size * 0.8);
+          continue;
+        }
+        const age = era.year - born;
+        if (born > 0 && age < 2) {
+          alpha = Math.min(1, alpha + 0.25);
+          drawSize = size * (1 + (2 - age) * 0.5);
+        }
+      }
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(sprite, p.x - drawSize / 2, p.y - drawSize / 2, drawSize, drawSize);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
 
     // rings: hovered, selected, tonight
     const ring = (s: SkyStar, stroke: string, radius: number) => {
+      if (era.on && (s.year || 0) > era.year) return;
       const p = toScreen(s.x, s.y);
       ctx.beginPath();
       ctx.arc(p.x, p.y, Math.max(radius, s.r * v.scale * 1.8), 0, Math.PI * 2);
@@ -611,7 +702,8 @@ export function Sky() {
     ctx.font = '500 20px Inter, system-ui, sans-serif';
     const sel = selected ? dataStore.byId.get(selected.id) : null;
     const tag = sel ? `${sel.title} · ` : '';
-    ctx.fillText(`${tag}${sky.count.toLocaleString()} titles · ${sky.clusters.length} constellations · every anime is a star`, 48, areaH + 78);
+    const eraTag = timeline ? ` · as of ${eraYear}` : '';
+    ctx.fillText(`${tag}${sky.count.toLocaleString()} titles · ${sky.clusters.length} constellations${eraTag} · every anime is a star`, 48, areaH + 78);
     const stamp = new Date().toISOString().slice(0, 10);
     ctx.textAlign = 'right';
     ctx.fillStyle = 'rgba(255,255,255,0.3)';
@@ -623,7 +715,15 @@ export function Sky() {
     link.click();
     setExported(true);
     setTimeout(() => setExported(false), 2000);
-  }, [sky, selected]);
+  }, [sky, selected, timeline, eraYear]);
+
+  // keep the renderer's clock in sync and repaint
+  useEffect(() => {
+    eraRef.current.on = timeline;
+    eraRef.current.year = timeline ? year : 9999;
+    eraRef.current.ceiling = timelineStats ? timelineStats.max : 9999;
+    requestDraw();
+  }, [timeline, year, requestDraw, timelineStats]);
 
   useEffect(() => { requestDraw(); }, [requestDraw, sky, showLabels, draft, hovered, selected, personal]);
 
@@ -896,11 +996,68 @@ export function Sky() {
             >
               <Download className="h-3.5 w-3.5" aria-hidden /> {exported ? 'Saved' : 'Save image'}
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !timeline;
+                setTimeline(next);
+                if (next && timelineStats) {
+                  setYear(timelineStats.max);
+                  setPlaying(false);
+                }
+              }}
+              aria-pressed={timeline}
+              className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold backdrop-blur transition ${timeline ? 'border-amber-300/60 bg-amber-300/10 text-mist' : 'border-line bg-midnight/85 text-muted hover:text-mist'}`}
+              title="Replay the catalogue by release year"
+            >
+              <Clock className="h-3.5 w-3.5" aria-hidden /> Timeline
+            </button>
           </div>
 
-          <div className="absolute bottom-3 left-3 flex items-center gap-2 rounded-xl border border-line bg-midnight/85 px-3 py-2 text-[11px] font-semibold text-muted backdrop-blur">
-            <Move className="h-3 w-3" aria-hidden /> drag · scroll · click
-          </div>
+          {timeline && timelineStats && (
+            <div className="absolute inset-x-3 bottom-3 mx-auto max-w-2xl rounded-2xl border border-amber-300/25 bg-midnight/90 p-3 backdrop-blur">
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (eraYear >= timelineStats.max) setYear(timelineStats.min);
+                    setPlaying((p) => !p);
+                  }}
+                  aria-label={playing ? 'Pause the replay' : 'Play the replay'}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-300/15 text-amber-200 transition hover:bg-amber-300/25"
+                >
+                  {playing ? <Pause className="h-4 w-4" aria-hidden /> : <Play className="h-4 w-4" aria-hidden />}
+                </button>
+                <span className="w-12 shrink-0 font-mono text-sm font-bold text-mist">{eraYear}</span>
+                <input
+                  type="range"
+                  min={timelineStats.min}
+                  max={timelineStats.max}
+                  step={1}
+                  value={eraYear}
+                  onChange={(e) => { setPlaying(false); setYear(Number(e.target.value)); }}
+                  aria-label="Release year"
+                  className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-white/15 accent-amber-300"
+                />
+                <span className="shrink-0 text-[11px] font-semibold text-muted">
+                  {eraReadout ? `${eraReadout.lit.toLocaleString()} ignited` : ''}
+                </span>
+              </div>
+              {eraReadout && (
+                <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                  <span className="font-semibold text-mist">{eraReadout.thisYear}</span> released this year
+                  {eraReadout.bestCount > 0 && (
+                    <> · <span style={{ color: eraReadout.cluster.color }}>{eraReadout.cluster.label}</span> leads it with {eraReadout.bestCount}</>
+                  )}
+                  {' '}· stars not yet born are drawn as dust
+                </p>
+              )}
+            </div>
+          )}          {!timeline && (
+            <div className="absolute bottom-3 left-3 flex items-center gap-2 rounded-xl border border-line bg-midnight/85 px-3 py-2 text-[11px] font-semibold text-muted backdrop-blur">
+              <Move className="h-3 w-3" aria-hidden /> drag · scroll · click
+            </div>
+          )}
         </div>
 
         <aside className="space-y-3">
