@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Clock, Link2, Move, Footprints, Pause, Play, Plus, RotateCcw, Trash2, Volume2, VolumeX, X, ZoomIn, ZoomOut, Download } from 'lucide-react';
+import { Clock, Layers, Link2, Move, Footprints, Pause, Play, Plus, RotateCcw, Trash2, Volume2, VolumeX, X, ZoomIn, ZoomOut, Download } from 'lucide-react';
 import { dataStore } from '../services/dataService';
 import { loadSky } from '../utils/sky';
 import { SkyAudio, arpeggioVoices, starVoice } from '../utils/skyAudio';
+import { cachedBaseRates, compareSelection, suggestName, kindLabel } from '../utils/skyCompare';
 import { useApp } from '../context/AppContext';
 import type { SkyCluster, SkyData, SkyStar } from '../types/aniverse';
 
@@ -221,6 +222,20 @@ function convexHull(points: { x: number; y: number }[]): { x: number; y: number 
   return lower.concat(upper);
 }
 
+function TokenRow({ token, total }: { token: ReturnType<typeof compareSelection>['shared'][number]; total: number }) {
+  const pct = token.baseRate * 100;
+  return (
+    <li className="flex items-baseline justify-between gap-2 text-[11px]">
+      <span className="min-w-0 truncate text-slate-300">
+        <span className="text-muted">{kindLabel(token.kind)} · </span>{token.label}
+      </span>
+      <span className="shrink-0 font-mono text-[10px] text-muted">
+        {token.count}/{total} · {pct < 1 ? pct.toFixed(1) : Math.round(pct)}%
+      </span>
+    </li>
+  );
+}
+
 export function Sky() {
   const { ready, dataVersion, personal: myLibrary } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -242,6 +257,8 @@ export function Sky() {
   const [pathEnd, setPathEnd] = useState<SkyStar | null>(null);
   const [copied, setCopied] = useState(false);
   const [soundOn, setSoundOn] = useState(false);
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareIds, setCompareIds] = useState<number[]>([]);
   const [timeline, setTimeline] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [year, setYear] = useState(0);
@@ -306,6 +323,26 @@ export function Sky() {
     if (!a || !b || a.id === b.id) return null;
     return { from: a, to: b };
   }, [sky]);
+
+  // --- compare -------------------------------------------------------------
+  // "What do these have in common?" — rarity-weighted, so the answer names what
+  // makes the group unusual rather than the tags half the catalogue shares.
+  const compareStars = useMemo(
+    () => compareIds.map((id) => starById.get(id)).filter((s): s is SkyStar => Boolean(s)),
+    [compareIds, starById],
+  );
+  const catalogueRates = useMemo(
+    () => (compareMode && ready ? cachedBaseRates(dataStore.publicCatalog(false)) : null),
+    [compareMode, ready, dataVersion],
+  );
+  const comparison = useMemo(() => {
+    if (!catalogueRates || compareStars.length === 0) return null;
+    const items = compareStars
+      .map((s) => dataStore.byId.get(s.id))
+      .filter((a): a is NonNullable<typeof a> => Boolean(a));
+    if (items.length < 2) return null;
+    return compareSelection(items, catalogueRates);
+  }, [catalogueRates, compareStars]);
 
   // --- time machine -----------------------------------------------------------
   // The catalogue carries 60+ years of release dates; replaying them shows the
@@ -661,7 +698,28 @@ export function Sky() {
     if (tonight) for (const s of tonight.stars) ring(s, `${tonight.cluster.color}aa`, 7);
     if (hovered) ring(hovered, 'rgba(255,255,255,0.9)', 9);
     if (selected) ring(selected, '#38bdf8', 11);
-  }, [sky, clusters, sprites, toScreen, showLabels, personal, draft, hovered, selected, tonight, starById, fit, showTaste, taste, routeStars]);
+
+    // compare selection: joined in the order you picked them
+    if (compareStars.length) {
+      if (compareStars.length > 1) {
+        ctx.beginPath();
+        compareStars.forEach((st, i) => {
+          const p = toScreen(st.x, st.y);
+          if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+        });
+        ctx.strokeStyle = 'rgba(252,211,77,0.85)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([5, 4]);
+        ctx.shadowColor = '#fcd34d';
+        ctx.shadowBlur = 12;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.shadowBlur = 0;
+      }
+      for (const st of compareStars) ring(st, 'rgba(252,211,77,0.95)', 8);
+    }
+
+  }, [sky, clusters, sprites, toScreen, showLabels, personal, draft, hovered, selected, tonight, starById, fit, showTaste, taste, routeStars, compareStars]);
 
   const requestDraw = useCallback(() => {
     if (frame.current) return;
@@ -845,6 +903,16 @@ export function Sky() {
         if (hit) setDraft((d) => (d.includes(hit.id) ? d : [...d, hit.id]));
         return;
       }
+      if (compareMode) {
+        if (!hit) return;
+        setCompareIds((ids) => {
+          if (ids.includes(hit.id)) return ids.filter((id) => id !== hit.id);
+          if (ids.length >= 8) return ids;
+          return [...ids, hit.id];
+        });
+        playStarRef.current(hit);
+        return;
+      }
       if (pathMode) {
         if (!hit) return;
         if (!pathStart || pathEnd) { setPathStart(hit); setPathEnd(null); return; }
@@ -890,7 +958,7 @@ export function Sky() {
       canvas.removeEventListener('wheel', onWheel);
       canvas.removeEventListener('keydown', onKey);
     };
-  }, [drawMode, hovered, nearest, requestDraw, selected, zoomAt, pathMode, pathStart, pathEnd]);
+  }, [drawMode, hovered, nearest, requestDraw, selected, zoomAt, pathMode, pathStart, pathEnd, compareMode]);
 
   const selectedAnime = selected ? dataStore.byId.get(selected.id) : undefined;
   const hoveredAnime = hovered ? dataStore.byId.get(hovered.id) : undefined;
@@ -1063,6 +1131,15 @@ export function Sky() {
             >
               {soundOn ? <Volume2 className="h-3.5 w-3.5" aria-hidden /> : <VolumeX className="h-3.5 w-3.5" aria-hidden />}
               {soundOn ? 'Sound on' : 'Sound'}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setCompareMode((v) => !v); setCompareIds([]); }}
+              aria-pressed={compareMode}
+              className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold backdrop-blur transition ${compareMode ? 'border-amber-300/60 bg-amber-300/10 text-mist' : 'border-line bg-midnight/85 text-muted hover:text-mist'}`}
+              title="Pick several stars and see what they share"
+            >
+              <Layers className="h-3.5 w-3.5" aria-hidden /> Compare{compareMode && compareIds.length ? ` · ${compareIds.length}` : ''}
             </button>
           </div>
 
@@ -1241,6 +1318,104 @@ export function Sky() {
                   <Link to="/my-universe" className="font-semibold text-electric hover:underline">My Universe</Link>{' '}
                   and your library appears here as a shape against the whole medium.
                 </p>
+              )}
+            </section>
+          )}
+
+          {compareMode && (
+            <section className="rounded-2xl border border-amber-300/40 bg-panel/60 p-4" aria-label="Compare selection">
+              <div className="flex items-baseline justify-between">
+                <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-amber-200">Comparing</p>
+                <span className="font-mono text-[11px] text-muted">{compareIds.length}/8</span>
+              </div>
+              {compareIds.length === 0 && (
+                <p className="mt-1 text-xs leading-relaxed text-muted">
+                  Click two or more stars — anything from two to eight — and this panel names what they share, weighted by how rare it is in the catalogue.
+                </p>
+              )}
+              {compareStars.length > 0 && (
+                <ul className="mt-2 flex flex-wrap gap-1.5">
+                  {compareStars.map((st) => {
+                    const a = dataStore.byId.get(st.id);
+                    return (
+                      <li key={st.id}>
+                        <button
+                          type="button"
+                          onClick={() => setCompareIds((ids) => ids.filter((id) => id !== st.id))}
+                          className="flex max-w-[190px] items-center gap-1 rounded-full bg-white/5 px-2.5 py-1 text-[11px] font-semibold text-slate-200 ring-1 ring-white/10 transition hover:ring-amber-300/50"
+                          title="Remove from the selection"
+                        >
+                          <span className="truncate">{a?.title || designation(st, clusters[st.c])}</span>
+                          <X className="h-3 w-3 shrink-0 text-muted" aria-hidden />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {comparison && (
+                <>
+                  <p className="mt-3 text-xs font-semibold leading-relaxed text-mist">{comparison.headline}</p>
+                  {comparison.shared.length > 0 && (
+                    <>
+                      <p className="mt-3 text-[10px] font-bold uppercase tracking-wider text-muted">In all {comparison.total}</p>
+                      <ul className="mt-1 space-y-1">{comparison.shared.slice(0, 6).map((t) => <TokenRow key={t.key} token={t} total={comparison.total} />)}</ul>
+                    </>
+                  )}
+                  {comparison.nearMiss.length > 0 && (
+                    <>
+                      <p className="mt-3 text-[10px] font-bold uppercase tracking-wider text-muted">All but one</p>
+                      <ul className="mt-1 space-y-1">{comparison.nearMiss.slice(0, 4).map((t) => <TokenRow key={t.key} token={t} total={comparison.total} />)}</ul>
+                    </>
+                  )}
+                  {comparison.rare.length > 0 && (
+                    <>
+                      <p className="mt-3 text-[10px] font-bold uppercase tracking-wider text-muted">Rare in the catalogue</p>
+                      <ul className="mt-1 space-y-1">{comparison.rare.slice(0, 4).map((t) => <TokenRow key={t.key} token={t} total={comparison.total} />)}</ul>
+                    </>
+                  )}
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (compareIds.length < 2) return;
+                        const titles = compareStars.map((st) => dataStore.byId.get(st.id)?.title || designation(st, clusters[st.c]));
+                        const entry: PersonalConstellation = {
+                          id: `c${Date.now()}`,
+                          name: suggestName(comparison, titles),
+                          stars: compareIds,
+                          created: new Date().toISOString(),
+                        };
+                        const next = [...personal, entry];
+                        setPersonal(next);
+                        savePersonal(next);
+                        setCopied(true);
+                        setTimeout(() => setCopied(false), 2000);
+                      }}
+                      className="rounded-xl bg-amber-300/15 px-3 py-2 text-[11px] font-bold text-amber-100 ring-1 ring-amber-300/40 transition hover:bg-amber-300/25"
+                    >
+                      {copied ? 'Saved' : `Save as “${suggestName(comparison, compareStars.map((st) => dataStore.byId.get(st.id)?.title || ''))}”`}
+                    </button>
+                    {soundOn && (
+                      <button
+                        type="button"
+                        onClick={() => audio.chord(voicesFor(compareStars), 0.08)}
+                        className="flex items-center gap-1.5 rounded-xl border border-fuchsia-300/40 bg-fuchsia-300/10 px-3 py-2 text-[11px] font-bold text-mist transition hover:bg-fuchsia-300/20"
+                      >
+                        <Volume2 className="h-3 w-3" aria-hidden /> Hear this group
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+              {compareIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCompareIds([])}
+                  className="mt-2 flex items-center gap-1 text-[11px] font-semibold text-muted hover:text-mist"
+                >
+                  <X className="h-3 w-3" aria-hidden /> Clear selection
+                </button>
               )}
             </section>
           )}

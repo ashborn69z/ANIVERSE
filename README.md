@@ -139,6 +139,22 @@ named after, so the sky is a doorway into the list view rather than a cul-de-sac
 The starpath panel offers a **Tonight's journey** — a deterministic pair of stars
 from two symbols of the map, changing at midnight UTC.
 
+### Compare: what do these have in common?
+
+**Compare** turns the map into a question. Click two to eight stars and the panel
+names the signals they share — weighted by rarity, so the answer is *Steampunk ·
+Military · Super Power* for Attack on Titan and Fullmetal Alchemist: Brotherhood,
+not *TV · Manga*, which half the catalogue also is.
+
+Three reads, each ranked by lift (share inside the selection over share of the
+whole catalogue): **in all N**, **all but one** (a near miss is often the real
+story), and **rare in the catalogue**. A label that arrives as both a genre and a
+theme is named once. The selection can be saved as a constellation under a
+suggested name (*The Steampunk Pair*), shared by permalink, or heard as a chord.
+
+Base rates cost ~75 ms over 8,696 titles, so they are memoised until the dataset
+changes and only computed when Compare is first opened.
+
 ### The sky plays
 
 **Sound** turns the map into an instrument. The mapping is chosen so any
