@@ -16,7 +16,7 @@
  * most strongly from the rest of the catalogue.
  *
  * Output: public/data/sky.json
- *   { generated, count, size, clusters[], stars[[id,x,y,radius,brightness,cluster,rank]] }
+ *   { generated, count, size, clusters[], stars[[id,x,y,radius,brightness,cluster,rank,year]] }
  *
  * Deterministic: same catalogue in, same sky out. No network, no dependencies.
  *
@@ -331,6 +331,7 @@ async function main() {
       Math.round(brightness * 100) / 100,
       assign[i],
       rank,
+      a.year || 0, // release year, so the client can replay the sky in time
     ];
   });
 

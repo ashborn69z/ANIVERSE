@@ -139,6 +139,17 @@ named after, so the sky is a doorway into the list view rather than a cul-de-sac
 The starpath panel offers a **Tonight's journey** — a deterministic pair of stars
 from two symbols of the map, changing at midnight UTC.
 
+### Time machine
+
+The catalogue carries its own history — 16 titles by 1963, 7,901 by 2026 — so the
+map can replay it. **Timeline** adds a scrubber and a play button: stars that have
+not been released yet are drawn as dust, every star flares for two years after it
+appears, and the readout names the year, how many titles it released, which family
+led it and the running total.
+
+Playback is clamped to 64 ms per frame, so returning to a backgrounded tab does
+not teleport the replay to 2033.
+
 **Save image** exports the current view — a drawn constellation, your taste
 territory, or a routed starpath — as a 1600 px PNG with a dated footer, so the
 map can leave the browser without losing its labels.

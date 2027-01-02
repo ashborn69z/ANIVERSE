@@ -18,6 +18,7 @@ export function decodeSky(wire: SkyWire): SkyData {
     b: row[4],
     c: row[5],
     rank: row[6],
+    year: row[7] || 0,
   }));
   return { generated: wire.generated, count: wire.count, size: wire.size, clusters: wire.clusters, stars };
 }
