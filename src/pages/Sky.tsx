@@ -561,6 +561,21 @@ export function Sky() {
     });
   }, [draw]);
 
+  // Deep link: /sky?star=<id> opens the map centred on that star.
+  useEffect(() => {
+    const wanted = Number(searchParams.get('star'));
+    if (!wanted || !sky) return;
+    const node = starById.get(wanted);
+    if (!node) return;
+    setSelected(node);
+    const canvas = canvasRef.current;
+    if (canvas && canvas.clientWidth) {
+      const scale = Math.max(view.current.scale, 3.2);
+      view.current = { scale, tx: canvas.clientWidth / 2 - node.x * scale, ty: canvas.clientHeight / 2 - node.y * scale, fitted: true };
+      requestDraw();
+    }
+  }, [searchParams, sky, starById, requestDraw]);
+
   useEffect(() => { requestDraw(); }, [requestDraw, sky, showLabels, draft, hovered, selected, personal]);
 
   useEffect(() => {
@@ -839,6 +854,19 @@ export function Sky() {
               <p className="mt-1 text-xs leading-relaxed text-muted">
                 The {tonight.stars.length} brightest stars of this arm are ringed for {new Date().toLocaleDateString(undefined, { month: 'long', day: 'numeric' })}. Same sky for everyone, everywhere — it turns at midnight UTC.
               </p>
+              <ul className="mt-2 space-y-1">
+                {tonight.stars.map((st) => {
+                  const a = dataStore.byId.get(st.id);
+                  return (
+                    <li key={st.id} className="flex items-center gap-2 text-[11px]">
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: tonight.cluster.color }} aria-hidden />
+                      {a
+                        ? <Link to={`/anime/${a.slug}`} className="truncate text-slate-300 hover:text-electric">{a.title}</Link>
+                        : <span className="truncate text-muted">{designation(st, tonight.cluster)}</span>}
+                    </li>
+                  );
+                })}
+              </ul>
             </section>
           )}
 
@@ -857,6 +885,22 @@ export function Sky() {
                   <Link to={`/anime/${selectedAnime.slug}`} className="btn-primary mt-3 inline-flex w-full items-center justify-center rounded-xl px-4 py-2 text-sm font-bold">
                     Open {selectedAnime.title.slice(0, 22)}
                   </Link>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next = new URLSearchParams(searchParams);
+                      next.set('star', String(selected.id));
+                      setSearchParams(next);
+                      try {
+                        await navigator.clipboard.writeText(window.location.href);
+                        setCopied(true);
+                        setTimeout(() => setCopied(false), 2000);
+                      } catch { /* clipboard blocked */ }
+                    }}
+                    className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border border-line px-3 py-2 text-[11px] font-bold text-muted transition hover:text-mist"
+                  >
+                    <Link2 className="h-3 w-3" aria-hidden /> {copied ? 'Link copied' : 'Share this star'}
+                  </button>
                 </>
               )}
             </section>

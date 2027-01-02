@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Play, Pause, ChevronRight, Sparkles, Dices, Star, TrendingUp, CalendarClock, Trophy, Gem, History, Clapperboard, Shuffle, WandSparkles } from 'lucide-react';
+import { Play, Pause, ChevronRight, Sparkles, Dices, Star, TrendingUp, CalendarClock, Trophy, Gem, History, Clapperboard, Shuffle, WandSparkles, Telescope } from 'lucide-react';
 import { dataStore } from '../services/dataService';
 import { useApp } from '../context/AppContext';
 import type { Anime } from '../types/aniverse';
@@ -9,6 +9,13 @@ import { AnimeCard, RatingBadge, StatusPill } from '../components/AnimeCard';
 import { Carousel, SectionSkeleton } from '../components/Carousel';
 import { Artwork } from '../components/Artwork';
 import { fmtNumber } from '../utils/format';
+
+// Fixed scatter for the Sky teaser — deterministic so it never shifts on render.
+const SKY_DOTS: [number, number, number, number][] = [
+  [12, 22, 3, 0.9], [22, 68, 2, 0.6], [31, 38, 2, 0.7], [44, 78, 3, 0.5], [52, 18, 2, 0.8],
+  [63, 54, 2, 0.6], [71, 30, 3, 0.9], [78, 72, 2, 0.55], [84, 44, 2, 0.75], [90, 20, 2, 0.5],
+  [8, 48, 2, 0.5], [37, 86, 2, 0.45], [58, 88, 3, 0.6], [68, 10, 2, 0.7], [95, 62, 2, 0.45],
+];
 
 const byPop = (a: Anime, b: Anime) => b.popularity - a.popularity;
 const byScore = (a: Anime, b: Anime) => (b.averageScore || 0) - (a.averageScore || 0) || b.popularity - a.popularity;
@@ -169,6 +176,45 @@ export function Home() {
           </div>
         </section>
       )}
+
+      {/* THE SKY */}
+      <section className="mx-auto mt-10 w-full max-w-7xl px-4 sm:px-6 lg:px-8" aria-label="The Sky">
+          <Link
+            to="/sky"
+            className="group relative block overflow-hidden rounded-3xl border border-brand/40 bg-[#05060c] p-6 transition hover:border-electric/70 hover:shadow-glow sm:p-10"
+          >
+            <div
+              className="pointer-events-none absolute inset-0 opacity-80"
+              aria-hidden
+              style={{ background: 'radial-gradient(680px 320px at 85% 0%, #38BDF81f, transparent), radial-gradient(560px 300px at 5% 100%, #A855F71f, transparent)' }}
+            />
+            <div className="pointer-events-none absolute inset-0" aria-hidden>
+              {SKY_DOTS.map(([x, y, size, alpha], i) => (
+                <span
+                  key={i}
+                  className="absolute rounded-full bg-white"
+                  style={{ left: `${x}%`, top: `${y}%`, width: size, height: size, opacity: alpha, boxShadow: '0 0 7px rgba(226,240,255,0.75)' }}
+                />
+              ))}
+            </div>
+            <div className="relative max-w-2xl">
+              <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.2em] text-electric">
+                <Telescope className="h-3.5 w-3.5" aria-hidden /> New · The Sky
+              </p>
+              <h2 className="font-display mt-2 text-2xl font-black tracking-tight text-mist sm:text-3xl">
+                Every anime is a star. The map is the medium.
+              </h2>
+              <p className="mt-2 text-sm leading-relaxed text-muted">
+                {dataStore.publicCatalog(false).length.toLocaleString() || '8,600'} titles placed by their DNA — genres, themes,
+                studio and era — with constellations discovered from the catalogue itself. Draw your own and share it as a link,
+                see your library as territory, or route a path between any two stars.
+              </p>
+              <span className="btn-primary mt-4 inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-bold">
+                Enter the sky <ChevronRight className="h-4 w-4 transition group-hover:translate-x-0.5" aria-hidden />
+              </span>
+            </div>
+          </Link>
+        </section>
 
       {/* STATS BAND */}
       {stats && (
