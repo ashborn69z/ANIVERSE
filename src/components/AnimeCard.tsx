@@ -1,8 +1,10 @@
+import { memo } from 'react';
 import { Link } from 'react-router-dom';
 import { Star, CalendarDays } from 'lucide-react';
 import type { Anime } from '../types/aniverse';
 import { Artwork } from './Artwork';
 import { fmtScore, statusColor } from '../utils/format';
+import { dataStore } from '../services/dataService';
 
 export function RatingBadge({ score, className = '' }: { score: number | null; className?: string }) {
   if (score == null) return null;
@@ -17,11 +19,13 @@ export function StatusPill({ status }: { status: string }) {
   return <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${statusColor(status)}`}>{status}</span>;
 }
 
-export function AnimeCard({ anime, rank }: { anime: Anime; rank?: number }) {
+function AnimeCardBase({ anime, rank }: { anime: Anime; rank?: number }) {
   return (
     <Link
       to={`/anime/${anime.slug}`}
-      className="group relative block w-[152px] shrink-0 snap-start sm:w-[176px] lg:w-[196px]"
+      onMouseEnter={() => dataStore.prefetchDetail(anime.id)}
+      onFocus={() => dataStore.prefetchDetail(anime.id)}
+      className="cv-auto group relative block w-[152px] shrink-0 snap-start sm:w-[176px] lg:w-[196px]"
       aria-label={`${anime.title} — view details`}
     >
       <div className="card-hover relative overflow-hidden rounded-2xl shadow-poster ring-1 ring-white/10">
@@ -50,9 +54,15 @@ export function AnimeCard({ anime, rank }: { anime: Anime; rank?: number }) {
   );
 }
 
-export function AnimeGridCard({ anime }: { anime: Anime }) {
+function AnimeGridCardBase({ anime }: { anime: Anime }) {
   return (
-    <Link to={`/anime/${anime.slug}`} className="group block" aria-label={`${anime.title} — view details`}>
+    <Link
+      to={`/anime/${anime.slug}`}
+      onMouseEnter={() => dataStore.prefetchDetail(anime.id)}
+      onFocus={() => dataStore.prefetchDetail(anime.id)}
+      className="cv-auto group block"
+      aria-label={`${anime.title} — view details`}
+    >
       <div className="card-hover relative overflow-hidden rounded-2xl shadow-poster ring-1 ring-white/10">
         <div className="relative aspect-[2/3] overflow-hidden bg-panel">
           <Artwork src={anime.cover} title={anime.title} color={anime.coverColor} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.06]" />
@@ -66,3 +76,8 @@ export function AnimeGridCard({ anime }: { anime: Anime }) {
     </Link>
   );
 }
+
+// Catalogue objects are immutable once indexed, so memoising on identity avoids
+// re-rendering every card whenever a filter or the streaming catalogue updates.
+export const AnimeCard = memo(AnimeCardBase);
+export const AnimeGridCard = memo(AnimeGridCardBase);

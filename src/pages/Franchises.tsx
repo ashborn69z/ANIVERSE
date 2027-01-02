@@ -20,7 +20,7 @@ const ORDER_META: { id: OrderName; label: string; icon: typeof ListOrdered; blur
 ];
 
 export function FranchisesIndex() {
-  const { ready, settings } = useApp();
+  const { ready, settings, dataVersion } = useApp();
   const [query, setQuery] = useState('');
   const [onlyMulti, setOnlyMulti] = useState(false);
 
@@ -33,7 +33,7 @@ export function FranchisesIndex() {
       f = f.filter((fr) => fr.name.toLowerCase().includes(q) || fr.entries.some((e) => e.title.toLowerCase().includes(q)));
     }
     return f;
-  }, [ready, query, onlyMulti, settings.showAdult]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ready, query, onlyMulti, settings.showAdult, dataVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <PageShell>
@@ -110,13 +110,13 @@ function TimelineList({ franchise, order, personal }: { franchise: Franchise; or
 
 export function FranchiseDetail() {
   const { id } = useParams();
-  const { ready, personal } = useApp();
+  const { ready, personal, dataVersion } = useApp();
   const [order, setOrder] = useState<OrderName>('recommendedOrder');
 
   const franchise = useMemo(() => {
     if (!id) return undefined;
     return (dataStore.franchises || []).find((f) => f.id === id || String(f.flagshipId) === id || f.entries.some((e) => e.slug === id));
-  }, [id, ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, ready, dataVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { if (franchise) document.title = `${franchise.name} — Franchise & Watch Order | ANIVERSE`; }, [franchise]);
 

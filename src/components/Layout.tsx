@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Search, Home, LibraryBig, CalendarClock, Layers, Building2, Clapperboard, Shuffle, GitCompareArrows, UserRound, Database, Settings2, X, Moon, Sun, Circle, Check } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -36,7 +36,7 @@ function SearchOverlay({ open, onClose }: { open: boolean; onClose: () => void }
   const [q, setQ] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
-  const { settings } = useApp();
+  const { settings, ready, dataVersion } = useApp();
 
   useEffect(() => { if (open) { setQ(''); setTimeout(() => inputRef.current?.focus(), 60); } }, [open ]);
   useEffect(() => {
@@ -45,15 +45,14 @@ function SearchOverlay({ open, onClose }: { open: boolean; onClose: () => void }
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const results = useMemo(() => {
-    if (!open || q.trim().length < 2 || !dataStore.catalog) return [];
-    const needle = q.trim().toLowerCase();
-    const pool = settings.showAdult ? dataStore.catalog : dataStore.catalog.filter((a) => !a.isAdult);
-    return pool.filter((a) => {
-      const hay = [a.title, a.titles.english, a.titles.romaji, a.titles.native, ...(a.titles.synonyms || []), a.allStudios.join(' '), a.genres.join(' ')].join(' ').toLowerCase();
-      return needle.split(/\s+/).every((w) => hay.includes(w));
-    }).slice(0, 9);
-  }, [open, q, settings.showAdult]);
+  // Keep typing responsive: ranking runs on a deferred value over a corpus that
+  // is precomputed once per catalogue version, so keystrokes never wait.
+  const deferredQ = useDeferredValue(q);
+  const results = useMemo(
+    () => (open ? dataStore.search(deferredQ, 9, settings.showAdult).map((hit) => hit.anime) : []),
+    [open, deferredQ, settings.showAdult, dataVersion],
+  );
+  const searchingFull = dataStore.phase !== 'full';
 
   if (!open) return null;
   return (
@@ -73,9 +72,27 @@ function SearchOverlay({ open, onClose }: { open: boolean; onClose: () => void }
           <button type="button" onClick={onClose} aria-label="Close search" className="rounded-full p-1.5 text-muted hover:bg-white/10 hover:text-mist"><X className="h-5 w-5" aria-hidden /></button>
         </div>
         <div className="max-h-[55vh] overflow-y-auto p-2">
-          {q.trim().length >= 2 && results.length === 0 && <p className="px-3 py-6 text-center text-sm text-muted">No matches in the indexed catalogue. Try a Romaji or Japanese title.</p>}
+          {q.trim().length >= 2 && results.length === 0 && (
+            <p className="px-3 py-6 text-center text-sm text-muted">
+              {!ready
+                ? 'Loading the catalogue…'
+                : searchingFull
+                  ? 'No match in the fast index yet — the full catalogue is still streaming in. Try again in a moment.'
+                  : 'No matches in the indexed catalogue. Try a Romaji or Japanese title.'}
+            </p>
+          )}
+          {q.trim().length >= 2 && results.length > 0 && searchingFull && (
+            <p className="px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-muted">Fast index · full library still loading</p>
+          )}
           {results.map((a) => (
-            <Link key={a.id} to={`/anime/${a.slug}`} onClick={onClose} className="flex items-center gap-3 rounded-xl px-2 py-2 hover:bg-white/5">
+            <Link
+              key={a.id}
+              to={`/anime/${a.slug}`}
+              onClick={onClose}
+              onMouseEnter={() => dataStore.prefetchDetail(a.id)}
+              onFocus={() => dataStore.prefetchDetail(a.id)}
+              className="flex items-center gap-3 rounded-xl px-2 py-2 hover:bg-white/5"
+            >
               <div className="h-14 w-10 shrink-0 overflow-hidden rounded-lg"><Artwork src={a.cover} title={a.title} color={a.coverColor} className="h-full w-full object-cover" /></div>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-semibold text-mist">{a.title}</p>

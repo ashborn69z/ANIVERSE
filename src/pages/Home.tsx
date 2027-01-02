@@ -31,10 +31,10 @@ function useHero(base: Anime[]) {
 }
 
 export function Home() {
-  const { ready, settings, personal } = useApp();
+  const { ready, settings, personal, dataVersion } = useApp();
   const [randomSeed, setRandomSeed] = useState(0);
 
-  const catalog = useMemo(() => dataStore.publicCatalog(settings.showAdult), [ready, settings.showAdult]); // eslint-disable-line react-hooks/exhaustive-deps
+  const catalog = useMemo(() => dataStore.publicCatalog(settings.showAdult), [ready, settings.showAdult, dataVersion]); // eslint-disable-line react-hooks/exhaustive-deps
   const { featured, index, setIndex, paused, setPaused } = useHero(catalog);
   const hero = featured[index % Math.max(featured.length, 1)];
 

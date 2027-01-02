@@ -11,7 +11,7 @@ import { fmtDate, fmtNumber, fmtScore } from '../utils/format';
 const MAX_COMPARE = 4;
 
 export function ComparePage() {
-  const { ready, settings } = useApp();
+  const { ready, settings, dataVersion } = useApp();
   const [ids, setIds] = useState<number[]>([]);
   const [query, setQuery] = useState('');
   const [focused, setFocused] = useState(false);
@@ -23,7 +23,7 @@ export function ComparePage() {
       .filter((a) => !ids.includes(a.id) && [a.title, a.titles.romaji, a.titles.native].join(' ').toLowerCase().includes(q))
       .sort((a, b) => b.popularity - a.popularity)
       .slice(0, 7);
-  }, [query, focused, ids, settings.showAdult, ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [query, focused, ids, settings.showAdult, ready, dataVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const selected = dataStore.byIds(ids);
   const add = (a: Anime) => { setIds((prev) => (prev.includes(a.id) || prev.length >= MAX_COMPARE ? prev : [...prev, a.id])); setQuery(''); };
@@ -77,7 +77,7 @@ export function ComparePage() {
           <p className="font-display mt-4 text-lg font-bold text-mist">Nothing to compare yet</p>
           <p className="mx-auto mt-2 max-w-md text-sm text-muted">Search above to add your first title — for example, a classic versus its modern remake, or two seasonal rivals.</p>
           <div className="mt-5 flex flex-wrap justify-center gap-2">
-            {dataStore.publicCatalog(settings.showAdult).sort((a, b) => b.popularity - a.popularity).slice(0, 4).map((a) => (
+            {[...dataStore.publicCatalog(settings.showAdult)].sort((a, b) => b.popularity - a.popularity).slice(0, 4).map((a) => (
               <button key={a.id} type="button" onClick={() => add(a)} className="rounded-full border border-line bg-panel px-3.5 py-2 text-xs font-semibold text-mist hover:border-brand hover:text-electric">Add {a.title}</button>
             ))}
           </div>

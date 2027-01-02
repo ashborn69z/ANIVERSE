@@ -1,10 +1,14 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { dataStore } from '../services/dataService';
+import { dataStore, type DataPhase } from '../services/dataService';
 import { useCollections, usePersonalLibrary, useSettings } from '../services/store';
 import type { AppSettings, CustomCollection, PersonalEntry } from '../types/aniverse';
 
 interface AppContextValue {
   ready: boolean;
+  /** Bumped whenever more catalogue data lands, so memos can recompute. */
+  dataVersion: number;
+  /** `core` = fast subset painted, `full` = complete catalogue loaded. */
+  dataPhase: DataPhase;
   loadError: string | null;
   settings: AppSettings;
   updateSettings: (patch: Partial<AppSettings>) => void;
@@ -23,6 +27,8 @@ const Ctx = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
+  const [dataVersion, setDataVersion] = useState(0);
+  const [dataPhase, setDataPhase] = useState<DataPhase>('idle');
   const [loadError, setLoadError] = useState<string | null>(null);
   const { settings, update } = useSettings();
   const { personal, update: updatePersonalBase, remove: removePersonalBase, setPersonal } = usePersonalLibrary();
@@ -30,14 +36,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
-    dataStore.loadAll()
-      .then(() => { if (!cancelled) setReady(true); })
-      .catch((err) => { if (!cancelled) { setLoadError(String(err?.message || err)); setReady(true); } });
-    return () => { cancelled = true; };
+    const unsubscribe = dataStore.subscribe(() => {
+      setDataVersion(dataStore.version);
+      setDataPhase(dataStore.phase);
+    });
+    // Paint as soon as the slim catalogue is in; the full library streams in
+    // afterwards and pages update through dataVersion.
+    dataStore
+      .loadCore()
+      .then(() => {
+        if (cancelled) return;
+        setReady(true);
+        setDataPhase(dataStore.phase);
+        return dataStore.loadAll().then(() => { if (!cancelled) setDataPhase(dataStore.phase); });
+      })
+      .catch((err) => {
+        if (!cancelled) { setLoadError(String(err?.message || err)); setReady(true); }
+      });
+    return () => { cancelled = true; unsubscribe(); };
   }, []);
 
   const value: AppContextValue = {
     ready,
+    dataVersion,
+    dataPhase,
     loadError,
     settings,
     updateSettings: update,

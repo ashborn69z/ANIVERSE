@@ -121,7 +121,7 @@ function ReleaseCalendar({ upcoming }: { upcoming: Anime[] }) {
 }
 
 export function Upcoming() {
-  const { ready, settings } = useApp();
+  const { ready, settings, dataVersion } = useApp();
   const { year: yearParam } = useParams();
   const [category, setCategory] = useState<string>('all');
   const [certainty, setCertainty] = useState('');
@@ -129,7 +129,7 @@ export function Upcoming() {
 
   useEffect(() => { document.title = yearParam ? `Upcoming Anime ${yearParam} — ANIVERSE` : 'Upcoming Anime Command Center — ANIVERSE'; }, [yearParam]);
 
-  const catalog = useMemo(() => dataStore.publicCatalog(settings.showAdult), [ready, settings.showAdult]); // eslint-disable-line react-hooks/exhaustive-deps
+  const catalog = useMemo(() => dataStore.publicCatalog(settings.showAdult), [ready, settings.showAdult, dataVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const sequelIds = useMemo(() => {
     const s = new Set<number>(dataStore.meta?.sequelIds || []);

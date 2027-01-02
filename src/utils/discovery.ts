@@ -83,13 +83,17 @@ export function applyFilters(list: Anime[], f: LibraryFilters): Anime[] {
   out = [...out].sort(sorters[f.sort] || sorters.popularity);
   if (f.query.trim()) {
     const q = f.query.trim().toLowerCase();
+    // Haystacks are precomputed once per catalogue version in the data store —
+    // rebuilding them per keystroke was the main source of typing lag.
     const scored = out.map((a) => {
-      const hay = [a.title, a.titles.english, a.titles.romaji, a.titles.native, ...(a.titles.synonyms || [])].join(' ').toLowerCase();
+      const hay = dataStore.hayFor(a);
+      const title = a.title.toLowerCase();
       let s = 0;
-      if (hay === q) s = 100;
-      else if (a.title.toLowerCase().startsWith(q)) s = 60;
-      else if (hay.includes(q)) s = 30;
-      else if (q.split(/\s+/).every((w) => hay.includes(w))) s = 15;
+      if (title === q) s = 100;
+      else if (title.startsWith(q)) s = 80;
+      else if (title.includes(q)) s = 65;
+      else if (hay.includes(q)) s = 40;
+      else if (q.split(/\s+/).every((w) => hay.includes(w))) s = 20;
       return { a, s };
     }).filter((x) => x.s > 0);
     scored.sort((x, y) => y.s - x.s);

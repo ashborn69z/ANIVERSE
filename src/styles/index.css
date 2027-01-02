@@ -92,3 +92,10 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
   animation-duration: 0.01ms !important;
   transition-duration: 0.01ms !important;
 }
+
+/* Let the browser skip layout/paint work for cards that are off-screen.
+   Keeps long, image-heavy grids scrolling smoothly without a virtualiser. */
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: 196px 380px;
+}

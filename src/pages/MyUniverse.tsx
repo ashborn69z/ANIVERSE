@@ -22,7 +22,7 @@ function download(filename: string, content: string, type: string) {
 }
 
 export function MyUniversePage() {
-  const { ready, personal, collections, createCollection, removeCollection, toggleInCollection, importPersonal, importCollections } = useApp();
+  const { ready, personal, collections, createCollection, removeCollection, toggleInCollection, importPersonal, importCollections, dataVersion } = useApp();
   const [newName, setNewName] = useState('');
   const [openCollection, setOpenCollection] = useState<string | null>(null);
   const [importMessage, setImportMessage] = useState<string | null>(null);
@@ -30,7 +30,7 @@ export function MyUniversePage() {
 
   const tracked = useMemo(() => Object.entries(personal)
     .map(([id, entry]) => ({ anime: dataStore.byId.get(Number(id)), entry }))
-    .filter((x): x is { anime: Anime; entry: (typeof personal)[number] } => Boolean(x.anime)), [personal, ready]); // eslint-disable-line react-hooks/exhaustive-deps
+    .filter((x): x is { anime: Anime; entry: (typeof personal)[number] } => Boolean(x.anime)), [personal, ready, dataVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const stats = useMemo(() => {
     const byStatus = new Map<string, number>();
@@ -66,7 +66,7 @@ export function MyUniversePage() {
       return { franchise: f, done, started: f.entries.some((e) => personal[e.id]) };
     }).filter((r) => r.started).sort((a, b) => b.done - a.done);
     return rows.slice(0, 6);
-  }, [personal, ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [personal, ready, dataVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const exportJson = () => {
     download('aniverse-my-universe.json', JSON.stringify({ exportedAt: new Date().toISOString(), personal, collections }, null, 2), 'application/json');

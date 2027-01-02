@@ -11,7 +11,7 @@ import { fmtNumber, fmtScore } from '../utils/format';
 const slugify = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 export function StudiosIndex() {
-  const { ready, settings } = useApp();
+  const { ready, settings, dataVersion } = useApp();
   const [query, setQuery] = useState('');
 
   const studios = useMemo(() => {
@@ -25,7 +25,7 @@ export function StudiosIndex() {
       list = list.filter((s) => s.name.toLowerCase().includes(q));
     }
     return list;
-  }, [ready, query, settings.showAdult]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ready, query, settings.showAdult, dataVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <PageShell>
@@ -64,13 +64,13 @@ export function StudiosIndex() {
 
 export function StudioDetail() {
   const { slug } = useParams();
-  const { ready, settings } = useApp();
+  const { ready, settings, dataVersion } = useApp();
   const [sort, setSort] = useState('popularity');
 
   const studio = useMemo(() => {
     const target = (slug || '').toLowerCase();
     return (dataStore.studios || []).find((s) => (s.slug || slugify(s.name)) === target || slugify(s.name) === target);
-  }, [slug, ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [slug, ready, dataVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const productions = useMemo(() => {
     if (!studio) return [];

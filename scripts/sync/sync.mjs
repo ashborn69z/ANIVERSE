@@ -59,20 +59,26 @@ function buildPlan() {
   const add = (label, vars, pages) => {
     for (let page = 1; page <= pages; page++) plan.push({ label, variables: { ...vars, page, perPage: 50 } });
   };
-  add('popular', { sort: ['POPULARITY_DESC'] }, 20);          // 1000
-  add('score', { sort: ['SCORE_DESC'] }, 8);                   // 400
-  add('trending', { sort: ['TRENDING_DESC'] }, 5);             // 250
-  add('favourites', { sort: ['FAVOURITES_DESC'] }, 4);         // 200
-  add('newest', { sort: ['START_DATE_DESC'] }, 14);            // 700
-  add('releasing', { sort: ['POPULARITY_DESC'], status: 'RELEASING' }, 6);
-  add('upcoming', { sort: ['POPULARITY_DESC'], status: 'NOT_YET_RELEASED' }, 8);
-  add('cancelled', { sort: ['POPULARITY_DESC'], status: 'CANCELLED' }, 1);
+  // Coverage plan. Each "page" is a 50-title slice of one AniList sort; slices
+  // overlap heavily, so the union is what becomes the catalogue. These values
+  // were widened from the original release (~6.9k titles) to close the gaps
+  // users reported — cult titles and non-English releases sat outside the first
+  // N pages of every sort. Raise them further for more coverage at the cost of
+  // a larger catalog.json (the client streams it after first paint).
+  add('popular', { sort: ['POPULARITY_DESC'] }, 30);           // 1500
+  add('score', { sort: ['SCORE_DESC'] }, 10);                  // 500
+  add('trending', { sort: ['TRENDING_DESC'] }, 6);             // 300
+  add('favourites', { sort: ['FAVOURITES_DESC'] }, 5);         // 250
+  add('newest', { sort: ['START_DATE_DESC'] }, 18);            // 900
+  add('releasing', { sort: ['POPULARITY_DESC'], status: 'RELEASING' }, 7);
+  add('upcoming', { sort: ['POPULARITY_DESC'], status: 'NOT_YET_RELEASED' }, 10);
+  add('cancelled', { sort: ['POPULARITY_DESC'], status: 'CANCELLED' }, 2);
   add('hiatus', { sort: ['POPULARITY_DESC'], status: 'HIATUS' }, 1);
   for (const format of ['MOVIE', 'OVA', 'ONA', 'SPECIAL', 'TV_SHORT']) {
-    add(`format:${format}`, { sort: ['POPULARITY_DESC'], format }, format === 'MOVIE' ? 6 : 3);
+    add(`format:${format}`, { sort: ['POPULARITY_DESC'], format }, format === 'MOVIE' ? 8 : 4);
   }
   for (let year = 1960; year <= 2028; year++) {
-    const pages = year < 1990 ? 1 : year < 2010 ? 2 : year < 2020 ? 3 : year <= 2026 ? 4 : 3;
+    const pages = year < 1990 ? 1 : year < 2010 ? 3 : year < 2020 ? 4 : year <= 2026 ? 6 : 3;
     add(`year:${year}`, { sort: ['POPULARITY_DESC'], seasonYear: year }, pages);
   }
   return plan;
@@ -271,6 +277,22 @@ async function main() {
   // by the anime page. Indexes above were built from the full records.
   const slimCatalog = catalog.map(({ description, relations, externalLinks, ...rest }) => rest);
   await writeJson('catalog.json', slimCatalog);
+
+  // Fast first paint: a small catalogue containing the most popular titles plus
+  // everything currently airing or upcoming. The client renders shelves, search
+  // and filters from this immediately, then streams catalog.json in behind it.
+  // Records keep the full schema, so no component needs to know which phase it
+  // is in.
+  const CORE_LIMIT = Number(process.env.ANIVERSE_CORE_LIMIT || 1000);
+  const coreIds = new Set();
+  for (const a of [...slimCatalog].sort((x, y) => (y.popularity || 0) - (x.popularity || 0)).slice(0, CORE_LIMIT)) {
+    coreIds.add(a.id);
+  }
+  for (const a of slimCatalog) {
+    if (a.status === 'Airing' || a.status === 'Upcoming') coreIds.add(a.id);
+  }
+  await writeJson('catalog-core.json', slimCatalog.filter((a) => coreIds.has(a.id)));
+
   await writeJson('search-index.json', indexes.searchIndex);
   await writeJson('meta.json', indexes.meta);
   await writeJson('franchises.json', indexes.franchises);

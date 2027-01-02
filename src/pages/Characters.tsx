@@ -14,7 +14,7 @@ interface CharacterEntry {
 }
 
 export function CharactersPage() {
-  const { ready, settings } = useApp();
+  const { ready, settings, dataVersion } = useApp();
   const [entries, setEntries] = useState<CharacterEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
@@ -52,7 +52,7 @@ export function CharactersPage() {
       }
     })();
     return () => { cancelled = true; };
-  }, [ready, settings.showAdult]);
+  }, [ready, settings.showAdult, dataVersion]);
 
   const filtered = useMemo(() => {
     if (!query.trim()) return entries;

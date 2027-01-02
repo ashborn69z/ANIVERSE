@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { SlidersHorizontal, Search, X, ChevronDown } from 'lucide-react';
 import Fuse from 'fuse.js';
@@ -40,7 +40,7 @@ function filtersFromParams(params: URLSearchParams): LibraryFilters {
 }
 
 export function Library() {
-  const { ready, settings } = useApp();
+  const { ready, settings, dataVersion, dataPhase } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const paramsString = searchParams.toString();
   const [filters, setFilters] = useState<LibraryFilters>(() => filtersFromParams(new URLSearchParams(paramsString)));
@@ -54,17 +54,20 @@ export function Library() {
 
   useEffect(() => { setVisible(PAGE_SIZE); }, [filters]);
 
-  const catalog = useMemo(() => dataStore.publicCatalog(settings.showAdult), [ready, settings.showAdult]); // eslint-disable-line react-hooks/exhaustive-deps
+  const catalog = useMemo(() => dataStore.publicCatalog(settings.showAdult), [ready, settings.showAdult, dataVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Typing stays instant even while a 6k-title list is being filtered/sorted.
+  const deferredQuery = useDeferredValue(filters.query);
   const meta = dataStore.meta;
 
   const results = useMemo(() => {
+    const effective = { ...filters, query: deferredQuery };
     // 'trending' sort is handled as popularity with trending boost when no explicit handling exists.
-    if (filters.sort === 'trending') {
-      const filtered = applyFilters(catalog, { ...filters, sort: 'popularity' });
+    if (effective.sort === 'trending') {
+      const filtered = applyFilters(catalog, { ...effective, sort: 'popularity' });
       return [...filtered].sort((a, b) => b.trending - a.trending || b.popularity - a.popularity);
     }
-    return applyFilters(catalog, filters);
-  }, [catalog, filters]);
+    return applyFilters(catalog, effective);
+  }, [catalog, filters, deferredQuery, dataVersion]);
 
   const update = (patch: Partial<LibraryFilters>) => setFilters((f) => ({ ...f, ...patch }));
   const toggleList = (key: 'genres' | 'themes', value: string) =>
@@ -193,6 +196,12 @@ export function Library() {
 
         <div>
           {mobileFiltersOpen && <div className="mb-6 rounded-3xl border border-line bg-panel/50 p-5 lg:hidden">{filterPanel}</div>}
+          {ready && dataPhase !== 'full' && (
+            <p className="mb-4 inline-flex items-center gap-2 rounded-full border border-line bg-panel/60 px-3 py-1.5 text-xs font-semibold text-muted" aria-live="polite">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-electric" aria-hidden />
+              Streaming the full catalogue — showing the most popular titles first
+            </p>
+          )}
           {!ready ? (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4" aria-busy="true">
               {Array.from({ length: 12 }).map((_, i) => <div key={i}><div className="skeleton aspect-[2/3] rounded-2xl" /><div className="skeleton mt-2 h-4 w-4/5 rounded" /></div>)}
