@@ -125,9 +125,24 @@ async function main() {
   });
   console.log(`[prerender] Franchise shells: ${franchises}, studio shells: ${studios}, season shells: ${seasons}.`);
 
+  // 3b) The Sky gets its own shell so a shared link previews properly.
+  try {
+    const dir = path.join(DIST, 'sky');
+    await fs.mkdir(dir, { recursive: true });
+    const description = 'Every anime as a star: positions computed from each title\'s genres, themes, studio and era, with constellations discovered from the catalogue. Draw and share your own.';
+    let html = template.replace(/<title>[\s\S]*?<\/title>/, '<title>The Sky — Every Anime Is a Star | ANIVERSE</title>');
+    html = html.replace(/<meta name="description"[^>]*>/, `<meta name="description" content="${escAttr(description)}" />`);
+    html = html.replace(/<meta property="og:title"[^>]*>/, '<meta property="og:title" content="The Sky — Every Anime Is a Star" />');
+    html = html.replace(/<meta property="og:description"[^>]*>/, `<meta property="og:description" content="${escAttr(description)}" />`);
+    await fs.writeFile(path.join(dir, 'index.html'), html);
+    console.log('[prerender] Wrote /sky shell.');
+  } catch (err) {
+    console.warn('[prerender] /sky shell failed:', err.message);
+  }
+
   // 4) Sitemap (absolute URLs require ANIVERSE_SITE_URL).
   if (SITE) {
-    const urls = ['', 'library', 'upcoming', 'seasons', 'franchises', 'studios', 'characters', 'discovery', 'compare', 'my-universe', 'data-status', 'about', 'knowledge'];
+    const urls = ['', 'library', 'upcoming', 'seasons', 'franchises', 'studios', 'characters', 'discovery', 'compare', 'my-universe', 'sky', 'data-status', 'about', 'knowledge'];
     for (const a of publicAnime) urls.push(`anime/${a.slug}`);
     try {
       const fr = JSON.parse(await fs.readFile(path.join(DATA, 'franchises.json'), 'utf8'));

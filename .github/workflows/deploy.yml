@@ -54,6 +54,8 @@ jobs:
         run: npm test
       - name: Validate committed dataset
         run: npm run validate
+      - name: Chart the sky
+        run: npm run sky
       - name: Build production site
         env:
           VITE_BASE_PATH: ${{ steps.basepath.outputs.base }}
