@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Clock, Link2, Move, Footprints, Pause, Play, Plus, RotateCcw, Trash2, X, ZoomIn, ZoomOut, Download } from 'lucide-react';
+import { Clock, Link2, Move, Footprints, Pause, Play, Plus, RotateCcw, Trash2, Volume2, VolumeX, X, ZoomIn, ZoomOut, Download } from 'lucide-react';
 import { dataStore } from '../services/dataService';
 import { loadSky } from '../utils/sky';
+import { SkyAudio, arpeggioVoices, starVoice } from '../utils/skyAudio';
 import { useApp } from '../context/AppContext';
 import type { SkyCluster, SkyData, SkyStar } from '../types/aniverse';
 
@@ -240,6 +241,7 @@ export function Sky() {
   const [pathStart, setPathStart] = useState<SkyStar | null>(null);
   const [pathEnd, setPathEnd] = useState<SkyStar | null>(null);
   const [copied, setCopied] = useState(false);
+  const [soundOn, setSoundOn] = useState(false);
   const [timeline, setTimeline] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [year, setYear] = useState(0);
@@ -252,6 +254,7 @@ export function Sky() {
   const overlayRef = useRef<PersonalConstellation | null>(null);
   // read by the renderer without re-creating the draw callback every frame
   const eraRef = useRef({ on: false, year: 9999, ceiling: 9999 });
+  const audio = useMemo(() => new SkyAudio(), []);
 
   personalRef.current = personal;
 
@@ -731,6 +734,38 @@ export function Sky() {
     requestDraw();
   }, [timeline, year, requestDraw, timelineStats]);
 
+  // --- sound -------------------------------------------------------------
+  const playStar = useCallback((star: SkyStar) => {
+    if (!soundOn || !sky) return;
+    audio.pluck(starVoice(star, sky.size));
+  }, [soundOn, sky, audio]);
+  const playStarRef = useRef(playStar);
+  useEffect(() => { playStarRef.current = playStar; }, [playStar]);
+
+  const voicesFor = useCallback((list: SkyStar[]) => {
+    if (!sky) return [];
+    return list.map((s) => starVoice(s, sky.size));
+  }, [sky]);
+
+  const toggleSound = useCallback(async () => {
+    if (soundOn) {
+      audio.disable();
+      setSoundOn(false);
+      return;
+    }
+    const ok = await audio.enable();
+    setSoundOn(ok);
+  }, [soundOn, audio]);
+
+  useEffect(() => () => audio.dispose(), [audio]);
+
+  // do not keep oscillating in a background tab
+  useEffect(() => {
+    const onVisibility = () => { if (document.hidden) audio.suspend(); else audio.resume(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [audio]);
+
   useEffect(() => { requestDraw(); }, [requestDraw, sky, showLabels, draft, hovered, selected, personal]);
 
   useEffect(() => {
@@ -818,6 +853,7 @@ export function Sky() {
         return;
       }
       setSelected(hit);
+      if (hit) playStarRef.current(hit);
     };
     const onPointerLeave = () => { setHovered(null); drag.current.active = false; };
     const onWheel = (e: WheelEvent) => {
@@ -1018,6 +1054,16 @@ export function Sky() {
             >
               <Clock className="h-3.5 w-3.5" aria-hidden /> Timeline
             </button>
+            <button
+              type="button"
+              onClick={() => { void toggleSound(); }}
+              aria-pressed={soundOn}
+              className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold backdrop-blur transition ${soundOn ? 'border-fuchsia-300/60 bg-fuchsia-300/10 text-mist' : 'border-line bg-midnight/85 text-muted hover:text-mist'}`}
+              title="Hear the sky — each family is a note, each star a pluck"
+            >
+              {soundOn ? <Volume2 className="h-3.5 w-3.5" aria-hidden /> : <VolumeX className="h-3.5 w-3.5" aria-hidden />}
+              {soundOn ? 'Sound on' : 'Sound'}
+            </button>
           </div>
 
           {timeline && timelineStats && (
@@ -1087,6 +1133,15 @@ export function Sky() {
                   );
                 })}
               </ul>
+              {soundOn && (
+                <button
+                  type="button"
+                  onClick={() => audio.sequence(arpeggioVoices(tonight.stars, sky?.size || 1000), 300)}
+                  className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border border-fuchsia-300/40 bg-fuchsia-300/10 px-3 py-2 text-[11px] font-bold text-mist transition hover:bg-fuchsia-300/20"
+                >
+                  <Volume2 className="h-3 w-3" aria-hidden /> Hear tonight&rsquo;s arc
+                </button>
+              )}
             </section>
           )}
 
@@ -1170,6 +1225,15 @@ export function Sky() {
                   )}
                   <p className="mt-2 text-[11px] leading-relaxed text-muted">The shaded territory is the outline of everything you have marked.</p>
                   <Link to="/my-universe" className="mt-2 inline-block text-[11px] font-semibold text-electric hover:underline">Open My Universe →</Link>
+                  {soundOn && (
+                    <button
+                      type="button"
+                      onClick={() => audio.chord(voicesFor([...tasteStars].sort((a, b) => b.b - a.b).slice(0, 10)), 0.09)}
+                      className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border border-fuchsia-300/40 bg-fuchsia-300/10 px-3 py-2 text-[11px] font-bold text-mist transition hover:bg-fuchsia-300/20"
+                    >
+                      <Volume2 className="h-3 w-3" aria-hidden /> Hear your taste
+                    </button>
+                  )}
                 </>
               ) : (
                 <p className="mt-1 text-xs leading-relaxed text-muted">
@@ -1239,6 +1303,15 @@ export function Sky() {
                     })}
                   </ol>
                 </>
+              )}
+              {soundOn && waypoints.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => audio.sequence(voicesFor(waypoints), 420)}
+                  className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border border-fuchsia-300/40 bg-fuchsia-300/10 px-3 py-2 text-[11px] font-bold text-mist transition hover:bg-fuchsia-300/20"
+                >
+                  <Volume2 className="h-3 w-3" aria-hidden /> Hear the route
+                </button>
               )}
               <button
                 type="button"
