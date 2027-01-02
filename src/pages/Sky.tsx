@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Link2, Move, Plus, RotateCcw, Trash2, ZoomIn, ZoomOut } from 'lucide-react';
+import { Link2, Move, Footprints, Plus, RotateCcw, Trash2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { dataStore } from '../services/dataService';
 import { useApp } from '../context/AppContext';
 import type { SkyCluster, SkyData, SkyStar } from '../types/aniverse';
@@ -39,14 +39,188 @@ const todayIndex = (clusters: SkyCluster[]): number => {
   return Math.abs(h) % Math.max(clusters.length, 1);
 };
 
+const spreadLabel = (sigma: number): string => {
+  if (sigma < 120) return 'tightly focused';
+  if (sigma < 240) return 'balanced';
+  if (sigma < 380) return 'wide-ranging';
+  return 'eclectic to the point of chaos';
+};
+
+const routeDistance = (route: SkyStar[]): number =>
+  route.reduce((sum, s, i) => (i === 0 ? 0 : sum + Math.hypot(s.x - route[i - 1].x, s.y - route[i - 1].y)), 0);
+
 const designation = (star: SkyStar, cluster?: SkyCluster) => {
   const abbr = cluster?.abbr || 'SKY';
   const greek = ['α', 'β', 'γ', 'δ', 'ε', 'ζ', 'η', 'θ', 'ι', 'κ'][Math.min(star.rank - 1, 9)];
   return `${abbr}-${String(star.rank).padStart(3, '0')}${star.rank <= 10 ? ` ${greek}` : ''}`;
 };
 
+interface Graph {
+  adj: number[][];
+}
+
+const CELL = 26;
+
+/**
+ * k-nearest-neighbour graph over the sky, built with a spatial hash so it stays
+ * linear rather than 8.7k². These edges are what a starpath walks along.
+ */
+function buildGraph(stars: SkyStar[]): Graph {
+  const cells = new Map<string, number[]>();
+  const key = (x: number, y: number) => `${Math.floor(x / CELL)}:${Math.floor(y / CELL)}`;
+  stars.forEach((s, i) => {
+    const k = key(s.x, s.y);
+    const bucket = cells.get(k);
+    if (bucket) bucket.push(i); else cells.set(k, [i]);
+  });
+  const adj: number[][] = stars.map(() => []);
+  for (let i = 0; i < stars.length; i += 1) {
+    const s = stars[i];
+    const cx = Math.floor(s.x / CELL);
+    const cy = Math.floor(s.y / CELL);
+    const cands: { j: number; d: number }[] = [];
+    for (let ox = -1; ox <= 1; ox += 1) {
+      for (let oy = -1; oy <= 1; oy += 1) {
+        const bucket = cells.get(`${cx + ox}:${cy + oy}`);
+        if (!bucket) continue;
+        for (const j of bucket) {
+          if (j === i) continue;
+          const dx = stars[j].x - s.x;
+          const dy = stars[j].y - s.y;
+          cands.push({ j, d: dx * dx + dy * dy });
+        }
+      }
+    }
+    cands.sort((a, b) => a.d - b.d);
+    adj[i] = cands.slice(0, 14).map((c) => c.j);
+  }
+  return { adj };
+}
+
+/**
+ * Dijkstra with a semantic toll: crossing into a different constellation costs
+ * extra, so journeys travel *through* families instead of teleporting across the
+ * map. The result reads like a route, not a shortcut.
+ */
+function starpath(graph: Graph, stars: SkyStar[], from: number, to: number): number[] {
+  const n = stars.length;
+  const dist = new Float64Array(n).fill(Number.POSITIVE_INFINITY);
+  const prev = new Int32Array(n).fill(-1);
+  const seen = new Uint8Array(n);
+  dist[from] = 0;
+  // small binary heap over (distance, node)
+  const heap: number[] = [from];
+  const rank = new Float64Array(n);
+  const push = (v: number) => {
+    heap.push(v);
+    let i = heap.length - 1;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (rank[heap[parent]] <= rank[heap[i]]) break;
+      [heap[parent], heap[i]] = [heap[i], heap[parent]];
+      i = parent;
+    }
+  };
+  const pop = (): number => {
+    const top = heap[0];
+    const last = heap.pop() as number;
+    if (heap.length) {
+      heap[0] = last;
+      let i = 0;
+      for (;;) {
+        const l = i * 2 + 1;
+        const r = l + 1;
+        let best = i;
+        if (l < heap.length && rank[heap[l]] < rank[heap[best]]) best = l;
+        if (r < heap.length && rank[heap[r]] < rank[heap[best]]) best = r;
+        if (best === i) break;
+        [heap[best], heap[i]] = [heap[i], heap[best]];
+        i = best;
+      }
+    }
+    return top;
+  };
+  rank[from] = 0;
+  while (heap.length) {
+    const u = pop();
+    if (seen[u]) continue;
+    seen[u] = 1;
+    if (u === to) break;
+    for (const v of graph.adj[u]) {
+      if (seen[v]) continue;
+      const dx = stars[v].x - stars[u].x;
+      const dy = stars[v].y - stars[u].y;
+      const gap = Math.sqrt(dx * dx + dy * dy);
+      const toll = stars[v].c === stars[u].c ? 1 : 3;
+      const nd = dist[u] + gap * toll;
+      if (nd < dist[v]) {
+        dist[v] = nd;
+        prev[v] = u;
+        rank[v] = nd;
+        push(v);
+      }
+    }
+  }
+  if (prev[to] === -1) return [];
+  const route: number[] = [];
+  for (let at = to; at !== -1; at = prev[at]) route.push(at);
+  return route.reverse();
+}
+
+/**
+ * Douglas–Peucker over the raw route. The map still draws every hop, but the
+ * itinerary only lists the stops where the journey actually turns — which is
+ * what makes a 35-hop route readable as seven waypoints.
+ */
+function simplifyRoute(points: SkyStar[], epsilon = 6): SkyStar[] {
+  if (points.length < 3) return points;
+  const perpendicular = (p: SkyStar, a: SkyStar, b: SkyStar) => {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = dx * dx + dy * dy;
+    if (!len) return Math.hypot(p.x - a.x, p.y - a.y);
+    let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+  };
+  let worst = 0;
+  let index = 0;
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const d = perpendicular(points[i], points[0], points[points.length - 1]);
+    if (d > worst) { worst = d; index = i; }
+  }
+  if (worst > epsilon) {
+    const left = simplifyRoute(points.slice(0, index + 1), epsilon);
+    const right = simplifyRoute(points.slice(index), epsilon);
+    return left.slice(0, -1).concat(right);
+  }
+  return [points[0], points[points.length - 1]];
+}
+
+/** Andrew's monotone chain — the outline of your taste. */
+function convexHull(points: { x: number; y: number }[]): { x: number; y: number }[] {
+  if (points.length < 3) return points;
+  const pts = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
+  const cross = (o: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }) =>
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower: { x: number; y: number }[] = [];
+  for (const p of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper: { x: number; y: number }[] = [];
+  for (let i = pts.length - 1; i >= 0; i -= 1) {
+    const p = pts[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  upper.pop();
+  lower.pop();
+  return lower.concat(upper);
+}
+
 export function Sky() {
-  const { ready, dataVersion } = useApp();
+  const { ready, dataVersion, personal: myLibrary } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -60,6 +234,10 @@ export function Sky() {
   const [personal, setPersonal] = useState<PersonalConstellation[]>([]);
   const [draftName, setDraftName] = useState('');
   const [showLabels, setShowLabels] = useState(true);
+  const [showTaste, setShowTaste] = useState(true);
+  const [pathMode, setPathMode] = useState(false);
+  const [pathStart, setPathStart] = useState<SkyStar | null>(null);
+  const [pathEnd, setPathEnd] = useState<SkyStar | null>(null);
   const [copied, setCopied] = useState(false);
 
   const view = useRef({ scale: 1, tx: 0, ty: 0, fitted: false });
@@ -110,6 +288,54 @@ export function Sky() {
     const picks = sky.stars.filter((s) => s.c === cluster.i).sort((a, b) => a.rank - b.rank).slice(0, 9);
     return { cluster, stars: picks };
   }, [sky]);
+
+  const indexById = useMemo(() => new Map(stars.map((s, i) => [s.id, i])), [stars]);
+
+  // Your taste, drawn against the whole medium.
+  const tasteStars = useMemo(() => stars.filter((s) => myLibrary[s.id]), [stars, myLibrary]);
+  const taste = useMemo(() => {
+    if (!tasteStars.length) return null;
+    const count = tasteStars.length;
+    const cx = tasteStars.reduce((sum, s) => sum + s.x, 0) / count;
+    const cy = tasteStars.reduce((sum, s) => sum + s.y, 0) / count;
+    const tally = new Map<number, number>();
+    for (const s of tasteStars) tally.set(s.c, (tally.get(s.c) || 0) + 1);
+    const ordered = [...tally.entries()].sort((a, b) => b[1] - a[1]);
+    const sigma = Math.sqrt(tasteStars.reduce((sum, s) => sum + (s.x - cx) ** 2 + (s.y - cy) ** 2, 0) / count);
+    let centre: SkyStar | null = null;
+    let bestD = Number.POSITIVE_INFINITY;
+    for (const s of stars) {
+      const d = (s.x - cx) ** 2 + (s.y - cy) ** 2;
+      if (d < bestD) { bestD = d; centre = s; }
+    }
+    return {
+      count,
+      cx,
+      cy,
+      sigma,
+      hull: convexHull(tasteStars.map((s) => ({ x: s.x, y: s.y }))),
+      dominant: clusters[ordered[0]?.[0] ?? 0],
+      dominantCount: ordered[0]?.[1] ?? 0,
+      second: ordered[1] ? { cluster: clusters[ordered[1][0]], count: ordered[1][1] } : null,
+      centre,
+    };
+  }, [tasteStars, stars, clusters]);
+
+  // A starpath only builds its graph when the mode is on.
+  const graph = useMemo(() => (pathMode && stars.length ? buildGraph(stars) : null), [pathMode, stars]);
+  const route = useMemo(() => {
+    if (!graph || !pathStart || !pathEnd) return [];
+    const a = indexById.get(pathStart.id);
+    const b = indexById.get(pathEnd.id);
+    if (a === undefined || b === undefined || a === b) return [];
+    return starpath(graph, stars, a, b);
+  }, [graph, pathStart, pathEnd, stars, indexById]);
+  const routeStars = useMemo(() => route.map((i) => stars[i]).filter(Boolean), [route, stars]);
+  const waypoints = useMemo(() => simplifyRoute(routeStars), [routeStars]);
+  const crossings = useMemo(
+    () => routeStars.reduce((n, s, i) => (i > 0 && routeStars[i - 1].c !== s.c ? n + 1 : n), 0),
+    [routeStars],
+  );
 
   // --- projection helpers
   const toScreen = useCallback((x: number, y: number) => {
@@ -228,6 +454,59 @@ export function Sky() {
       ctx.setLineDash([]);
     }
 
+    // your taste, drawn as territory on the map
+    if (showTaste && taste && taste.count > 1) {
+      const hull = taste.hull.map((pt) => toScreen(pt.x, pt.y));
+      if (hull.length > 2) {
+        ctx.beginPath();
+        hull.forEach((pt, i) => (i ? ctx.lineTo(pt.x, pt.y) : ctx.moveTo(pt.x, pt.y)));
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(56,189,248,0.07)';
+        ctx.fill();
+        ctx.setLineDash([5, 5]);
+        ctx.strokeStyle = 'rgba(56,189,248,0.55)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      const centre = toScreen(taste.cx, taste.cy);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(centre.x - 7, centre.y); ctx.lineTo(centre.x + 7, centre.y);
+      ctx.moveTo(centre.x, centre.y - 7); ctx.lineTo(centre.x, centre.y + 7);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(226,240,255,0.9)';
+      ctx.font = '700 10px ui-sans-serif, system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('YOU', centre.x, centre.y - 13);
+    }
+
+    // a starpath through the families
+    if (routeStars.length > 1) {
+      ctx.beginPath();
+      routeStars.forEach((st, i) => {
+        const pt = toScreen(st.x, st.y);
+        if (i === 0) ctx.moveTo(pt.x, pt.y); else ctx.lineTo(pt.x, pt.y);
+      });
+      ctx.strokeStyle = 'rgba(52,211,153,0.9)';
+      ctx.lineWidth = 2.2;
+      ctx.shadowColor = '#34d399';
+      ctx.shadowBlur = 16;
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      for (const st of routeStars) {
+        const pt = toScreen(st.x, st.y);
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 3, 0, Math.PI * 2);
+        ctx.fillStyle = '#0b1220';
+        ctx.fill();
+        ctx.strokeStyle = '#34d399';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+    }
+
     // draft constellation
     if (draft.length > 1) {
       ctx.beginPath();
@@ -272,7 +551,7 @@ export function Sky() {
     if (tonight) for (const s of tonight.stars) ring(s, `${tonight.cluster.color}aa`, 7);
     if (hovered) ring(hovered, 'rgba(255,255,255,0.9)', 9);
     if (selected) ring(selected, '#38bdf8', 11);
-  }, [sky, clusters, sprites, toScreen, showLabels, personal, draft, hovered, selected, tonight, starById, fit]);
+  }, [sky, clusters, sprites, toScreen, showLabels, personal, draft, hovered, selected, tonight, starById, fit, showTaste, taste, routeStars]);
 
   const requestDraw = useCallback(() => {
     if (frame.current) return;
@@ -361,6 +640,13 @@ export function Sky() {
         if (hit) setDraft((d) => (d.includes(hit.id) ? d : [...d, hit.id]));
         return;
       }
+      if (pathMode) {
+        if (!hit) return;
+        if (!pathStart || pathEnd) { setPathStart(hit); setPathEnd(null); return; }
+        if (hit.id === pathStart.id) { setPathStart(null); return; }
+        setPathEnd(hit);
+        return;
+      }
       setSelected(hit);
     };
     const onPointerLeave = () => { setHovered(null); drag.current.active = false; };
@@ -398,7 +684,7 @@ export function Sky() {
       canvas.removeEventListener('wheel', onWheel);
       canvas.removeEventListener('keydown', onKey);
     };
-  }, [drawMode, hovered, nearest, requestDraw, selected, zoomAt]);
+  }, [drawMode, hovered, nearest, requestDraw, selected, zoomAt, pathMode, pathStart, pathEnd]);
 
   const selectedAnime = selected ? dataStore.byId.get(selected.id) : undefined;
   const hoveredAnime = hovered ? dataStore.byId.get(hovered.id) : undefined;
@@ -452,6 +738,8 @@ export function Sky() {
             Positions are computed from each title&rsquo;s DNA — genres, themes, studio, era and format — so
             neighbours in the sky are neighbours in taste. Constellations were discovered from the catalogue,
             not drawn by hand. Drag to travel, scroll to zoom, click a star to open it, or draw your own.
+            Switch on <span className="font-semibold text-mist">My taste</span> to see your own library as territory on the map,
+            or <span className="font-semibold text-mist">Starpath</span> to route between any two stars through the families between them.
           </p>
         </div>
         <p className="text-xs font-semibold uppercase tracking-wider text-muted" aria-live="polite">{stat}</p>
@@ -510,6 +798,23 @@ export function Sky() {
               className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold backdrop-blur transition ${drawMode ? 'border-electric bg-electric/20 text-mist' : 'border-line bg-midnight/85 text-muted hover:text-mist'}`}
             >
               <Plus className="h-3.5 w-3.5" aria-hidden /> {drawMode ? 'Drawing…' : 'Draw constellation'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowTaste((v) => !v)}
+              aria-pressed={showTaste}
+              className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold backdrop-blur transition ${showTaste && taste ? 'border-electric/60 bg-electric/10 text-mist' : 'border-line bg-midnight/85 text-muted hover:text-mist'}`}
+            >
+              <span className="h-2 w-2 rounded-full bg-electric shadow-[0_0_8px_#38bdf8]" aria-hidden />
+              My taste{taste ? ` · ${taste.count}` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setPathMode((v) => !v); setPathStart(null); setPathEnd(null); }}
+              aria-pressed={pathMode}
+              className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold backdrop-blur transition ${pathMode ? 'border-emerald-400/60 bg-emerald-400/10 text-mist' : 'border-line bg-midnight/85 text-muted hover:text-mist'}`}
+            >
+              <Footprints className="h-3.5 w-3.5" aria-hidden /> Starpath
             </button>
             <button
               type="button"
@@ -573,6 +878,91 @@ export function Sky() {
                 <button type="button" onClick={shareDraft} disabled={draft.length < 2} className="flex items-center justify-center gap-1 rounded-xl border border-line px-3 py-2 text-xs font-bold text-mist disabled:opacity-40"><Link2 className="h-3.5 w-3.5" aria-hidden /> {copied ? 'Copied' : 'Share'}</button>
               </div>
               <button type="button" onClick={() => setDraft([])} className="mt-2 text-[11px] font-semibold text-muted hover:text-mist">Clear ({draft.length})</button>
+            </section>
+          )}
+
+          {showTaste && (
+            <section className="rounded-2xl border border-electric/40 bg-panel/60 p-4" aria-label="Your taste signature">
+              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-electric">Your taste signature</p>
+              {taste ? (
+                <>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                    <span className="font-bold text-mist">{taste.count}</span> titles · {spreadLabel(taste.sigma)} · centred in{' '}
+                    <span style={{ color: taste.dominant?.color }}>{taste.dominant?.label}</span>{' '}
+                    ({Math.round((taste.dominantCount / taste.count) * 100)}%)
+                  </p>
+                  {taste.second && (
+                    <p className="mt-1 text-[11px] text-muted">
+                      Then {taste.second.cluster?.label} ({Math.round((taste.second.count / taste.count) * 100)}%) — your second home.
+                    </p>
+                  )}
+                  {taste.centre && dataStore.byId.get(taste.centre.id) && (
+                    <p className="mt-2 text-[11px] text-muted">
+                      Centre of mass:{' '}
+                      <Link to={`/anime/${dataStore.byId.get(taste.centre.id)?.slug}`} className="font-semibold text-electric hover:underline">
+                        {dataStore.byId.get(taste.centre.id)?.title}
+                      </Link>
+                    </p>
+                  )}
+                  <p className="mt-2 text-[11px] leading-relaxed text-muted">The shaded territory is the outline of everything you have marked.</p>
+                  <Link to="/my-universe" className="mt-2 inline-block text-[11px] font-semibold text-electric hover:underline">Open My Universe →</Link>
+                </>
+              ) : (
+                <p className="mt-1 text-xs leading-relaxed text-muted">
+                  Nothing marked yet. Add titles in{' '}
+                  <Link to="/my-universe" className="font-semibold text-electric hover:underline">My Universe</Link>{' '}
+                  and your library appears here as a shape against the whole medium.
+                </p>
+              )}
+            </section>
+          )}
+
+          {pathMode && (
+            <section className="rounded-2xl border border-emerald-400/40 bg-panel/60 p-4" aria-label="Starpath">
+              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-emerald-300">Starpath</p>
+              {!pathStart && <p className="mt-1 text-xs leading-relaxed text-muted">Click any star to set the origin.</p>}
+              {pathStart && !pathEnd && (
+                <p className="mt-1 text-xs leading-relaxed text-muted">
+                  From <span className="font-semibold text-mist">{dataStore.byId.get(pathStart.id)?.title || designation(pathStart, clusters[pathStart.c])}</span>. Now click the destination.
+                </p>
+              )}
+              {pathStart && pathEnd && (
+                <>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                    <span className="font-bold text-mist">{routeStars.length}</span> hops ·{' '}
+                    <span className="font-bold text-mist">{crossings}</span> family crossing{crossings === 1 ? '' : 's'} ·{' '}
+                    <span className="font-bold text-mist">{waypoints.length}</span> waypoints ·{' '}
+                    {Math.round(routeDistance(routeStars))} sky units
+                  </p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                    Only the turns are listed; the full route is drawn on the map.
+                  </p>
+                  {routeStars.length === 0 && <p className="mt-1 text-xs text-muted">No route — those stars are in disconnected pockets. Try another pair.</p>}
+                  <ol className="mt-2 max-h-52 space-y-1 overflow-y-auto pr-1">
+                    {waypoints.slice(0, 24).map((st, i) => {
+                      const a = dataStore.byId.get(st.id);
+                      return (
+                        <li key={`${st.id}-${i}`} className="flex items-center gap-2 text-[11px]">
+                          <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: clusters[st.c]?.color }} aria-hidden />
+                          <span className="w-4 shrink-0 text-right font-mono text-muted">{i + 1}</span>
+                          {a ? (
+                            <Link to={`/anime/${a.slug}`} className="truncate text-slate-300 hover:text-electric">{a.title}</Link>
+                          ) : (
+                            <span className="truncate text-muted">{designation(st, clusters[st.c])}</span>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => { setPathStart(null); setPathEnd(null); setPathMode(false); }}
+                className="mt-2 flex items-center gap-1 text-[11px] font-semibold text-muted hover:text-mist"
+              >
+                <X className="h-3 w-3" aria-hidden /> Clear starpath
+              </button>
             </section>
           )}
 
