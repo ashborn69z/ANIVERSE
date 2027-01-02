@@ -49,10 +49,42 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      # A full sweep is hundreds of pages and can outlive one run. The pipeline
+      # checkpoints every page it normalizes, so restoring .data-cache lets the
+      # next run continue where this one stopped instead of starting over.
+      - name: Restore sync checkpoint
+        uses: actions/cache/restore@v4
+        with:
+          path: .data-cache
+          key: aniverse-sync-${{ github.run_id }}
+          restore-keys: |
+            aniverse-sync-
       - name: Synchronize dataset from AniList
+        timeout-minutes: 150
         env:
           ANIVERSE_QUICK_SYNC: ${{ github.event.inputs.mode == 'quick' && '1' || '0' }}
-        run: npm run sync
+          ANIVERSE_SYNC_BUDGET_MIN: '140'
+          NODE_OPTIONS: --max-old-space-size=6144
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run sync 2>&1 | tee sync.log
+      - name: Save sync checkpoint
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .data-cache
+          key: aniverse-sync-${{ github.run_id }}
+      - name: Upload sync diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sync-diagnostics
+          path: |
+            sync.log
+            .data-cache/records.jsonl
+          retention-days: 7
+          if-no-files-found: warn
       - name: Validate dataset (fails the run before anything is committed)
         run: npm run validate
       - name: Run tests

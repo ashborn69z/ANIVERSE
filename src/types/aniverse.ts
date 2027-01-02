@@ -182,6 +182,11 @@ export interface SyncInfo {
   retries: number;
   recordsFetched: number;
   enrichedRecords: number;
+  /** Lower bound on the size of AniList's anime database, summed over the
+   *  format/year partitions the full sweep walked. Null on slice-only syncs. */
+  partitionsAnnounced?: number | null;
+  /** Partitions that hit AniList's 5,000 clamp and had to be split further. */
+  partitionsCapped?: string[] | null;
   status: string;
 }
 
