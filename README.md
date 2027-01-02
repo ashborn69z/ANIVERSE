@@ -139,6 +139,26 @@ named after, so the sky is a doorway into the list view rather than a cul-de-sac
 The starpath panel offers a **Tonight's journey** — a deterministic pair of stars
 from two symbols of the map, changing at midnight UTC.
 
+### The sky plays
+
+**Sound** turns the map into an instrument. The mapping is chosen so any
+combination of stars is consonant: each of the sixteen families is a degree of
+the pentatonic scale spread over four octaves (no semitone or tritone pairs
+anywhere in the set), horizontal position becomes stereo pan, brightness becomes
+loudness and decay, and the very brightest stars sound an octave up.
+
+- clicking a star plucks it
+- **Hear tonight's arc** walks the nine ringed stars as a rising pentatonic figure,
+  so a single-family run still reads as a phrase
+- **Hear the route** plays the starpath's waypoints in order — you hear the family
+  crossings as changes of harmony
+- **Hear your taste** strikes your whole library as one chord
+
+The engine is a lazy `AudioContext` created on the first toggle (autoplay policy),
+with a procedurally generated convolution tail instead of an audio asset, and it
+suspends when the tab is hidden. It is written so that importing the module never
+touches Web Audio, which keeps prerendering safe.
+
 ### Time machine
 
 The catalogue carries its own history — 16 titles by 1963, 7,901 by 2026 — so the
