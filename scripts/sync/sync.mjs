@@ -27,11 +27,13 @@ const log = (...a) => console.log(`[sync ${((Date.now() - START) / 1000).toFixed
 
 const MEDIA_QUERY = `
 query ($page: Int, $perPage: Int, $sort: [MediaSort], $status: MediaStatus,
-       $format: MediaFormat, $seasonYear: Int, $season: MediaSeason) {
+       $format: MediaFormat, $seasonYear: Int, $season: MediaSeason,
+       $idGreater: Int, $idLesser: Int) {
   Page(page: $page, perPage: $perPage) {
     pageInfo { total hasNextPage currentPage lastPage }
     media(type: ANIME, sort: $sort, status: $status, format: $format,
-          seasonYear: $seasonYear, season: $season) {
+          seasonYear: $seasonYear, season: $season,
+          id_greater: $idGreater, id_lesser: $idLesser) {
       id idMal title { english romaji native userPreferred }
       synonyms description(asHtml: false) format status episodes duration
       season seasonYear startDate { year month day } endDate { year month day }
@@ -53,6 +55,49 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $status: MediaStatus,
     }
   }
 }`;
+
+/**
+ * Full-catalogue sweep.
+ *
+ * The slice plan below answers "what is popular, new, or in this format"; it can
+ * never answer "what exists". AniList will not hand over 25,000 records in one
+ * page set, and its `lastPage` is capped, so the sweep walks the id space
+ * instead: ask how many anime sit in a window, split the window until it fits,
+ * then paginate it. Windows are half-open on both ends so no record can fall
+ * between two of them.
+ */
+const COUNT_QUERY = `query ($lo: Int, $hi: Int) {
+  Page(page: 1, perPage: 1) {
+    pageInfo { total }
+    media(type: ANIME, id_greater: $lo, id_lesser: $hi, sort: [ID]) { id }
+  }
+}`;
+
+const SWEEP_WINDOW_LIMIT = 4000; // records per window before splitting
+const SWEEP_MAX_ID = 5_000_000;
+
+async function countRange(lo, hi) {
+  const data = await anilistQuery(COUNT_QUERY, { lo, hi });
+  return data?.Page?.pageInfo?.total ?? 0;
+}
+
+async function planSweep(plan, lo = 0, hi = SWEEP_MAX_ID, depth = 0) {
+  const total = await countRange(lo, hi);
+  if (!total) return 0;
+  if (total <= SWEEP_WINDOW_LIMIT || depth >= 16) {
+    const pages = Math.ceil(total / 50);
+    for (let page = 1; page <= pages; page += 1) {
+      plan.push({ label: `sweep:${lo}-${hi}`, variables: { sort: ['ID'], idGreater: lo, idLesser: hi, page, perPage: 50 } });
+    }
+    return total;
+  }
+  const mid = Math.floor((lo + hi) / 2);
+  const left = await planSweep(plan, lo, mid + 1, depth + 1);
+  const right = await planSweep(plan, mid + 1, hi, depth + 1);
+  return left + right;
+}
+
+const QUICK = process.env.ANIVERSE_QUICK_SYNC === '1' || process.argv.includes('--quick');
 
 function buildPlan() {
   const plan = [];
@@ -109,7 +154,17 @@ const STUDIO_SELECTION = (id) => `Studio(id: ${id}) {
 async function main() {
   await fs.mkdir(DATA_DIR, { recursive: true });
   await fs.mkdir(CACHE_DIR, { recursive: true });
-  const plan = buildPlan();
+  let plan = buildPlan();
+  if (!QUICK) {
+    // The sweep supersedes the slices: it enumerates every anime AniList holds,
+    // not just the ones that sort well. Slices stay available via --quick.
+    plan = [];
+    log('Full sweep: enumerating the entire AniList anime database by id...');
+    const expected = await planSweep(plan);
+    log(`Sweep planned: ${plan.length} pages covering an announced ${expected.toLocaleString()} entries.`);
+  } else {
+    log(`Quick sync: ${plan.length} planned slices (sweep skipped).`);
+  }
 
   const rawById = new Map();
   let errors = 0;
