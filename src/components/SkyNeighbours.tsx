@@ -27,7 +27,9 @@ export function SkyNeighbours({ animeId }: { animeId: number }) {
   // time. Screen proximity is only approximate, so this is the honest list.
   useEffect(() => {
     let cancelled = false;
-    Promise.all([loadSky(), loadSkyLinks()]).then(([data, links]: [SkyData | null, SkyLinks | null]) => {
+    // dataStore is a plain Map (not reactive), so make sure the catalogue is in
+    // place before the id list lands and titles have to resolve.
+    Promise.all([loadSky(), loadSkyLinks(), dataStore.loadCore()]).then(([data, links]: [SkyData | null, SkyLinks | null, void]) => {
       if (cancelled || !data || !links) return;
       const idx = data.stars.findIndex((s) => s.id === animeId);
       if (idx < 0) return;
