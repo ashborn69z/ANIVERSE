@@ -32,7 +32,12 @@ const DATA = path.join(ROOT, 'public', 'data');
 const FIELD = 1000;          // logical sky size (client scales this)
 const CLUSTERS = 16;
 const PCA_ITERS = 60;
-const RELAX_PASSES = 12;
+// Relaxation is deliberately gentle: enough to separate stars that would share a
+// pixel, never enough to reorder neighbourhoods (that ordering is the point of
+// the map). Tunable via env for experiments.
+const RELAX_PASSES = Number(process.env.SKY_RELAX_PASSES ?? 6);
+const RELAX_RADIUS2 = Number(process.env.SKY_RELAX_D2 ?? 36);
+const RELAX_STRENGTH = Number(process.env.SKY_RELAX_K ?? 1.5);
 
 // Token weights: what actually defines a title's identity.
 const W = { genre: 3.0, theme: 2.0, studio: 1.6, format: 1.3, decade: 1.0, source: 0.7 };
@@ -99,6 +104,32 @@ function cosine(a, b) {
     if (ai === bj) { dot += a[i][1] * b[j][1]; i++; j++; } else if (ai < bj) i++; else j++;
   }
   return dot;
+}
+
+/**
+ * Collapse season/part/movie suffixes so a franchise answers to one root key.
+ * Used to stop a title's "nearest neighbours" being eight of its own sequels —
+ * true, but useless for discovery.
+ */
+const SERIES_STOP = new Set([
+  'the', 'a', 'an', 'of', 'and', 'to', 'in', 'on', 'is', 'no', 'wa', 'ga', 'ni',
+  'movie', 'film', 'season', 'part', 'final', 'chapter', 'chapters', 'ova', 'ona',
+  'special', 'specials', 'episode', 'the-movie', 'tv', 'series', 'recap', 'complete',
+]);
+
+/**
+ * A franchise answers to one key, derived from the leading words of its title:
+ * "Attack on Titan Season 3" and "Attack on Titan: The Roar of Awakening" both
+ * collapse to `attack titan`. Used to stop a title's nearest neighbours being
+ * eight of its own sequels — true, but useless for discovery.
+ */
+function seriesRoot(title) {
+  const words = String(title || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w && !SERIES_STOP.has(w) && !/^\d+$/.test(w) && !/^(ii|iii|iv|vi)$/.test(w));
+  return words.slice(0, 2).join(' ') || String(title || '').toLowerCase();
 }
 
 async function main() {
@@ -261,6 +292,12 @@ async function main() {
     let cx = 0;
     let cy = 0;
     for (const i of members) { cx += xs[i]; cy += ys[i]; }
+    // The winning token also tells the client how to open this family in the
+    // Library: g:Action -> ?genre=Action, t:Isekai -> ?themes=Isekai.
+    const topToken = tokenScores.find((c) => c.token[0] === 'g' || c.token[0] === 't');
+    const filter = topToken
+      ? { kind: topToken.token[0] === 'g' ? 'genre' : 'theme', value: topToken.token.slice(2) }
+      : null;
     return {
       i: ci,
       label,
@@ -269,6 +306,7 @@ async function main() {
       count: members.length,
       cx: Math.round(cx / Math.max(members.length, 1)),
       cy: Math.round(cy / Math.max(members.length, 1)),
+      filter,
     };
   });
 
@@ -296,6 +334,65 @@ async function main() {
     ];
   });
 
+  // --- semantic k-nearest neighbours (true "next to it in taste")
+  // The 2-D projection loses detail, so proximity on screen is only approximate.
+  // A cosine kNN over the full vectors is exact, and it is what the anime-page
+  // neighbourhood card draws. Emitted as indices into `stars` to stay compact.
+  const K_LINKS = 8;
+  const inverted = new Map();
+  rows.forEach((row, i) => {
+    for (const [t, v] of row) {
+      let list = inverted.get(t);
+      if (!list) { list = []; inverted.set(t, list); }
+      list.push({ i, v });
+    }
+  });
+  const roots = publicTitles.map((a) => seriesRoot(a.title));
+  const scratch = new Float64Array(N);
+  const touched = new Int32Array(N);
+  const links = [];
+  for (let i = 0; i < N; i += 1) {
+    let touchedCount = 0;
+    for (const [t, v] of rows[i]) {
+      const list = inverted.get(t);
+      if (!list) continue;
+      for (const entry of list) {
+        if (entry.i === i) continue;
+        if (scratch[entry.i] === 0) touched[touchedCount++] = entry.i;
+        scratch[entry.i] += v * entry.v;
+      }
+    }
+    const shortlist = [];
+    const SHORTLIST = K_LINKS * 5;
+    for (let k = 0; k < touchedCount; k += 1) {
+      const j = touched[k];
+      const score = scratch[j];
+      if (score <= 0) continue;
+      if (shortlist.length < SHORTLIST) {
+        shortlist.push({ j, score });
+        shortlist.sort((a, b) => a.score - b.score);
+      } else if (score > shortlist[0].score) {
+        shortlist[0] = { j, score };
+        shortlist.sort((a, b) => a.score - b.score);
+      }
+    }
+    shortlist.sort((a, b) => b.score - a.score);
+    // at most two entries per series root, so a franchise cannot fill the card
+    const perRoot = new Map();
+    const chosen = [];
+    for (const cand of shortlist) {
+      const root = roots[cand.j];
+      const used = perRoot.get(root) || 0;
+      if (used >= 2) continue;
+      perRoot.set(root, used + 1);
+      chosen.push(cand.j);
+      if (chosen.length === K_LINKS) break;
+    }
+    links.push(chosen);
+    for (let k = 0; k < touchedCount; k += 1) scratch[touched[k]] = 0;
+  }
+  console.log(`[sky] semantic kNN computed for ${links.length} stars (k=${K_LINKS})`);
+
   // --- gentle relaxation so dense regions do not pile into a single pixel
   const grid = new Map();
   const cell = 14;
@@ -318,11 +415,11 @@ async function main() {
         const ey = stars[i][2] - stars[j][2];
         const d2 = ex * ex + ey * ey;
         if (d2 < 1) { dx += (rand() - 0.5) * 2; dy += (rand() - 0.5) * 2; n++; continue; }
-        if (d2 < 110) { dx += (ex / d2) * 1.7; dy += (ey / d2) * 1.7; n++; }
+        if (d2 < RELAX_RADIUS2) { dx += (ex / d2) * 0.8; dy += (ey / d2) * 0.8; n++; }
       }
       if (n) {
-        stars[i][1] = Math.max(10, Math.min(FIELD - 10, stars[i][1] + dx * 7));
-        stars[i][2] = Math.max(10, Math.min(FIELD - 10, stars[i][2] + dy * 7));
+        stars[i][1] = Math.max(10, Math.min(FIELD - 10, stars[i][1] + dx * RELAX_STRENGTH));
+        stars[i][2] = Math.max(10, Math.min(FIELD - 10, stars[i][2] + dy * RELAX_STRENGTH));
       }
     }
   }
@@ -338,6 +435,13 @@ async function main() {
   await fs.writeFile(out, JSON.stringify(payload));
   const bytes = (await fs.stat(out)).size;
   console.log(`[sky] wrote ${out} — ${(bytes / 1024).toFixed(0)} KB, ${stars.length} stars, ${clusters.length} constellations`);
+
+  // Exact taste-neighbours live in their own file: only the anime-page card and
+  // the deep inspection need them, so the map itself stays light.
+  const linksOut = path.join(DATA, 'sky-links.json');
+  await fs.writeFile(linksOut, JSON.stringify({ k: K_LINKS, links }));
+  const linksBytes = (await fs.stat(linksOut)).size;
+  console.log(`[sky] wrote ${linksOut} — ${(linksBytes / 1024).toFixed(0)} KB semantic neighbours`);
   console.log('[sky] constellations:', clusters.map((c) => `${c.label}(${c.count})`).join(', '));
 }
 

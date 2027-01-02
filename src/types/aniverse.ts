@@ -237,6 +237,8 @@ export interface SkyCluster {
   count: number;
   cx: number;
   cy: number;
+  /** How to open this family in the Library, derived from its defining token. */
+  filter?: { kind: 'genre' | 'theme'; value: string } | null;
 }
 
 /** sky.json as written by scripts/indexing/build-sky.mjs */

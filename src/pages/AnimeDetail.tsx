@@ -6,6 +6,7 @@ import { dataStore } from '../services/dataService';
 import { useApp } from '../context/AppContext';
 import type { AnimeDetail as DetailData, LibraryStatus } from '../types/aniverse';
 import { Artwork } from '../components/Artwork';
+import { SkyNeighbours } from '../components/SkyNeighbours';
 import { AnimeCard, RatingBadge, StatusPill } from '../components/AnimeCard';
 import { CountdownTimer } from '../components/Countdown';
 import { similarAnime } from '../utils/discovery';
@@ -342,6 +343,9 @@ export function AnimeDetailPage() {
                       <p className="mt-1 text-muted">Episode {anime.nextAiringEpisode.episode} · {fmtDateTime(new Date(anime.nextAiringEpisode.airingAt * 1000).toISOString())} (source timezone)</p>
                     </div>
                   )}
+                  <div className="mt-4">
+                    <SkyNeighbours animeId={anime.id} />
+                  </div>
                 </aside>
               </div>
             )}
