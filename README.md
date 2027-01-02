@@ -139,6 +139,23 @@ named after, so the sky is a doorway into the list view rather than a cul-de-sac
 The starpath panel offers a **Tonight's journey** — a deterministic pair of stars
 from two symbols of the map, changing at midnight UTC.
 
+### Walk your library
+
+**Walk my library** orders everything you have marked into one route and plays it
+back. Ordering a set of points so the path never doubles back is the travelling
+salesman problem, which is NP-hard, so it does what a cartographer would: greedy
+nearest-neighbour construction, then **2-opt** until no pair of edges can be
+uncrossed for a shorter route — typically 20% shorter than greedy alone.
+
+Two touches make it a journey rather than a loop: one of the closed tour's edges
+is cut, so the route has a real beginning and end, and the cut is chosen so the
+walk **starts near the library's centre of mass** — it opens at home, not at the
+far edge. Libraries above 350 titles are sampled evenly, and the panel says so.
+
+A walker then travels the route in about 24 seconds, naming each stop as it
+arrives and plucking a note for it when Sound is on. The circuit can be saved as
+a constellation under the name of your dominant family (*The Military Circuit*).
+
 ### Compare: what do these have in common?
 
 **Compare** turns the map into a question. Click two to eight stars and the panel

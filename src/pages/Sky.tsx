@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Clock, Layers, Link2, Move, Footprints, Pause, Play, Plus, RotateCcw, Trash2, Volume2, VolumeX, X, ZoomIn, ZoomOut, Download } from 'lucide-react';
+import { Clock, Layers, Link2, Move, Footprints, Pause, Play, Plus, RotateCcw, Trash2, Volume2, VolumeX, Waypoints, X, ZoomIn, ZoomOut, Download } from 'lucide-react';
 import { dataStore } from '../services/dataService';
 import { loadSky } from '../utils/sky';
 import { SkyAudio, arpeggioVoices, starVoice } from '../utils/skyAudio';
 import { cachedBaseRates, compareSelection, suggestName, kindLabel } from '../utils/skyCompare';
+import { buildTour, routeLegs, stopAtDistance, type TourResult } from '../utils/skyTour';
 import { useApp } from '../context/AppContext';
 import type { SkyCluster, SkyData, SkyStar } from '../types/aniverse';
 
@@ -259,6 +260,9 @@ export function Sky() {
   const [soundOn, setSoundOn] = useState(false);
   const [compareMode, setCompareMode] = useState(false);
   const [compareIds, setCompareIds] = useState<number[]>([]);
+  const [tour, setTour] = useState<TourResult | null>(null);
+  const [tourPlaying, setTourPlaying] = useState(false);
+  const [tourStop, setTourStop] = useState(0);
   const [timeline, setTimeline] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [year, setYear] = useState(0);
@@ -271,6 +275,7 @@ export function Sky() {
   const overlayRef = useRef<PersonalConstellation | null>(null);
   // read by the renderer without re-creating the draw callback every frame
   const eraRef = useRef({ on: false, year: 9999, ceiling: 9999 });
+  const tourDist = useRef(0);
   const audio = useMemo(() => new SkyAudio(), []);
 
   personalRef.current = personal;
@@ -699,6 +704,56 @@ export function Sky() {
     if (hovered) ring(hovered, 'rgba(255,255,255,0.9)', 9);
     if (selected) ring(selected, '#38bdf8', 11);
 
+    // the journey through the library: the route, then where the walker is
+    if (tour && tour.order.length > 1) {
+      const stops = tour.order.map((id) => starById.get(id)).filter((st): st is SkyStar => Boolean(st));
+      if (stops.length > 1) {
+        ctx.beginPath();
+        stops.forEach((st, i) => {
+          const p = toScreen(st.x, st.y);
+          if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+        });
+        ctx.strokeStyle = 'rgba(167,139,250,0.5)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        // walker position, interpolated along the current leg
+        const travelled = tourDist.current;
+        if (travelled > 0) {
+          let acc = 0;
+          for (let i = 0; i < stops.length - 1; i += 1) {
+            const a = stops[i];
+            const b = stops[i + 1];
+            const legLen = Math.hypot(a.x - b.x, a.y - b.y);
+            if (acc + legLen >= travelled || i === stops.length - 2) {
+              const t = legLen > 0 ? Math.min(1, (travelled - acc) / legLen) : 0;
+              const px = toScreen(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+              const glow = ctx.createRadialGradient(px.x, px.y, 0, px.x, px.y, 18);
+              glow.addColorStop(0, 'rgba(255,255,255,0.95)');
+              glow.addColorStop(0.4, 'rgba(167,139,250,0.9)');
+              glow.addColorStop(1, 'rgba(167,139,250,0)');
+              ctx.fillStyle = glow;
+              ctx.beginPath();
+              ctx.arc(px.x, px.y, 18, 0, Math.PI * 2);
+              ctx.fill();
+              break;
+            }
+            acc += legLen;
+          }
+        }
+        // mark both ends of the journey
+        const first = toScreen(stops[0].x, stops[0].y);
+        const last = toScreen(stops[stops.length - 1].x, stops[stops.length - 1].y);
+        for (const [p, colour] of [[first, 'rgba(167,139,250,0.95)'], [last, 'rgba(244,114,182,0.95)']] as const) {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+          ctx.strokeStyle = colour;
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+      }
+    }
+
     // compare selection: joined in the order you picked them
     if (compareStars.length) {
       if (compareStars.length > 1) {
@@ -719,7 +774,7 @@ export function Sky() {
       for (const st of compareStars) ring(st, 'rgba(252,211,77,0.95)', 8);
     }
 
-  }, [sky, clusters, sprites, toScreen, showLabels, personal, draft, hovered, selected, tonight, starById, fit, showTaste, taste, routeStars, compareStars]);
+  }, [sky, clusters, sprites, toScreen, showLabels, personal, draft, hovered, selected, tonight, starById, fit, showTaste, taste, routeStars, compareStars, tour]);
 
   const requestDraw = useCallback(() => {
     if (frame.current) return;
@@ -799,6 +854,49 @@ export function Sky() {
   }, [soundOn, sky, audio]);
   const playStarRef = useRef(playStar);
   useEffect(() => { playStarRef.current = playStar; }, [playStar]);
+
+  // --- journey through the library -----------------------------------------
+  const startTour = useCallback(() => {
+    const points = tasteStars.map((st) => ({ id: st.id, x: st.x, y: st.y }));
+    const result = buildTour(points);
+    setTour(result);
+    setTourStop(0);
+    tourDist.current = 0;
+    setTourPlaying(Boolean(result && result.order.length > 1));
+  }, [tasteStars]);
+
+  // the walker: constant speed along the route, one pluck per new stop
+  useEffect(() => {
+    if (!tourPlaying || !tour || tour.order.length < 2) return undefined;
+    const points = tour.order
+      .map((id) => starById.get(id))
+      .filter((st): st is SkyStar => Boolean(st))
+      .map((st) => ({ id: st.id, x: st.x, y: st.y }));
+    if (points.length < 2) return undefined;
+    const { cumulative, total } = routeLegs(points, tour.order);
+    const speed = total / 24; // ~24 seconds for the whole walk
+    let raf = 0;
+    let last = performance.now();
+    let lastStop = stopAtDistance(cumulative, tourDist.current);
+    const tick = (now: number) => {
+      const dt = Math.min(64, Math.max(0, now - last));
+      last = now;
+      tourDist.current = Math.min(total, tourDist.current + (speed * dt) / 1000);
+      const stop = stopAtDistance(cumulative, tourDist.current);
+      if (stop !== lastStop) {
+        lastStop = stop;
+        setTourStop(stop);
+        const star = starById.get(tour.order[stop]);
+        if (star) playStarRef.current(star);
+      }
+      requestDraw();
+      if (tourDist.current >= total) { setTourPlaying(false); return; }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [tourPlaying, tour, starById, requestDraw]);
+
 
   const voicesFor = useCallback((list: SkyStar[]) => {
     if (!sky) return [];
@@ -1302,6 +1400,15 @@ export function Sky() {
                   )}
                   <p className="mt-2 text-[11px] leading-relaxed text-muted">The shaded territory is the outline of everything you have marked.</p>
                   <Link to="/my-universe" className="mt-2 inline-block text-[11px] font-semibold text-electric hover:underline">Open My Universe →</Link>
+                  <button
+                    type="button"
+                    onClick={startTour}
+                    disabled={tasteStars.length < 3}
+                    className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-violet-300/40 bg-violet-300/10 px-3 py-2 text-[11px] font-bold text-mist transition hover:bg-violet-300/20 disabled:opacity-40"
+                    title="Order your whole library into one route and walk it"
+                  >
+                    <Waypoints className="h-3 w-3" aria-hidden /> Walk my library
+                  </button>
                   {soundOn && (
                     <button
                       type="button"
@@ -1318,6 +1425,74 @@ export function Sky() {
                   <Link to="/my-universe" className="font-semibold text-electric hover:underline">My Universe</Link>{' '}
                   and your library appears here as a shape against the whole medium.
                 </p>
+              )}
+            </section>
+          )}
+
+          {tour && (
+            <section className="rounded-2xl border border-violet-300/40 bg-panel/60 p-4" aria-label="Journey through your library">
+              <div className="flex items-baseline justify-between">
+                <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-violet-200">Your journey</p>
+                <span className="font-mono text-[11px] text-muted">{tourStop + 1}/{tour.order.length}</span>
+              </div>
+              {tour.order.length < 2 ? (
+                <p className="mt-1 text-xs text-muted">Mark at least three titles in My Universe and the sky is walkable.</p>
+              ) : (
+                <>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                    {tour.used.toLocaleString()} stops{tour.total > tour.used ? ` (sampled from ${tour.total.toLocaleString()})` : ''} ·{' '}
+                    average hop {Math.max(1, Math.round((tour.length / Math.max(tour.order.length - 1, 1) / ((sky?.size || 1000) * 1.414)) * 100))}% of the map ·{' '}
+                    <span className="text-muted">{Math.round((1 - tour.length / Math.max(tour.greedyLength, 1)) * 100)}% shorter than a greedy path</span>
+                  </p>
+                  {(() => {
+                    const now = dataStore.byId.get(tour.order[Math.min(tourStop, tour.order.length - 1)]);
+                    return now ? (
+                      <p className="mt-1 truncate text-[11px] text-violet-200">
+                        Now visiting: <span className="font-semibold text-mist">{now.title}</span>
+                      </p>
+                    ) : null;
+                  })()}
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!tourPlaying && tourDist.current >= tour.length) { tourDist.current = 0; setTourStop(0); }
+                        setTourPlaying((v) => !v);
+                      }}
+                      className="flex items-center gap-1.5 rounded-xl bg-violet-300/15 px-3 py-2 text-[11px] font-bold text-violet-100 ring-1 ring-violet-300/40 transition hover:bg-violet-300/25"
+                    >
+                      {tourPlaying ? <Pause className="h-3 w-3" aria-hidden /> : <Play className="h-3 w-3" aria-hidden />}
+                      {tourPlaying ? 'Pause the walk' : 'Walk it'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        // name it after where the library lives, not after its size
+                        const entry: PersonalConstellation = {
+                          id: `c${Date.now()}`,
+                          name: taste?.dominant?.label ? `The ${taste.dominant.label} Circuit` : `A ${tour.order.length}-stop circuit`,
+                          stars: tour.order,
+                          created: new Date().toISOString(),
+                        };
+                        const next = [...personal, entry];
+                        setPersonal(next);
+                        savePersonal(next);
+                        setCopied(true);
+                        setTimeout(() => setCopied(false), 2000);
+                      }}
+                      className="rounded-xl border border-line px-3 py-2 text-[11px] font-bold text-muted transition hover:text-mist"
+                    >
+                      {copied ? 'Saved' : 'Save circuit'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setTour(null); setTourPlaying(false); tourDist.current = 0; setTourStop(0); requestDraw(); }}
+                      className="flex items-center gap-1 rounded-xl px-2 py-2 text-[11px] font-semibold text-muted transition hover:text-mist"
+                    >
+                      <X className="h-3 w-3" aria-hidden /> Clear
+                    </button>
+                  </div>
+                </>
               )}
             </section>
           )}
