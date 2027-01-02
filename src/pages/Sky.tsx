@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Link2, Move, Footprints, Plus, RotateCcw, Trash2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { Link2, Move, Footprints, Plus, RotateCcw, Trash2, X, ZoomIn, ZoomOut, Download } from 'lucide-react';
 import { dataStore } from '../services/dataService';
 import { loadSky } from '../utils/sky';
 import { useApp } from '../context/AppContext';
@@ -586,6 +586,45 @@ export function Sky() {
     }
   }, [searchParams, sky, starById, requestDraw]);
 
+  // Save what you are looking at as an image — a drawn constellation, your taste
+  // territory or a starpath read better as a picture than as a link.
+  const [exported, setExported] = useState(false);
+  const exportPng = useCallback(() => {
+    const live = canvasRef.current;
+    if (!live || !sky || !live.width || !live.height) return;
+    const W = 1600;
+    const FOOT = 104;
+    const areaH = Math.round((live.height / live.width) * W);
+    const H = areaH + FOOT;
+    const out = document.createElement('canvas');
+    out.width = W;
+    out.height = H;
+    const ctx = out.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#05060c';
+    ctx.fillRect(0, 0, W, H);
+    ctx.drawImage(live, 0, 0, W, areaH);
+    ctx.fillStyle = 'rgba(255,255,255,0.82)';
+    ctx.font = '700 28px Inter, system-ui, sans-serif';
+    ctx.fillText('ANIVERSE — The Sky', 48, areaH + 44);
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.font = '500 20px Inter, system-ui, sans-serif';
+    const sel = selected ? dataStore.byId.get(selected.id) : null;
+    const tag = sel ? `${sel.title} · ` : '';
+    ctx.fillText(`${tag}${sky.count.toLocaleString()} titles · ${sky.clusters.length} constellations · every anime is a star`, 48, areaH + 78);
+    const stamp = new Date().toISOString().slice(0, 10);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(255,255,255,0.3)';
+    ctx.fillText(stamp, W - 48, areaH + 44);
+    ctx.textAlign = 'left';
+    const link = document.createElement('a');
+    link.download = `aniverse-sky-${stamp}.png`;
+    link.href = out.toDataURL('image/png');
+    link.click();
+    setExported(true);
+    setTimeout(() => setExported(false), 2000);
+  }, [sky, selected]);
+
   useEffect(() => { requestDraw(); }, [requestDraw, sky, showLabels, draft, hovered, selected, personal]);
 
   useEffect(() => {
@@ -848,6 +887,14 @@ export function Sky() {
               className="rounded-xl border border-line bg-midnight/85 px-3 py-2 text-xs font-bold text-muted backdrop-blur transition hover:text-mist"
             >
               {showLabels ? 'Hide names' : 'Show names'}
+            </button>
+            <button
+              type="button"
+              onClick={exportPng}
+              className="flex items-center gap-2 rounded-xl border border-line bg-midnight/85 px-3 py-2 text-xs font-bold text-muted backdrop-blur transition hover:text-mist"
+              title="Save this view as a PNG"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden /> {exported ? 'Saved' : 'Save image'}
             </button>
           </div>
 

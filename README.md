@@ -139,6 +139,10 @@ named after, so the sky is a doorway into the list view rather than a cul-de-sac
 The starpath panel offers a **Tonight's journey** — a deterministic pair of stars
 from two symbols of the map, changing at midnight UTC.
 
+**Save image** exports the current view — a drawn constellation, your taste
+territory, or a routed starpath — as a 1600 px PNG with a dated footer, so the
+map can leave the browser without losing its labels.
+
 ## Deployment (GitHub Pages)
 
 Two workflows are included in `.github/workflows/`:
