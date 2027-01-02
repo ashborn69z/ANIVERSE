@@ -761,7 +761,7 @@ export function Sky() {
           <h1 className="font-display mt-1 text-3xl font-black tracking-tight text-mist sm:text-4xl">Every Anime Is a Star</h1>
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
             Positions are computed from each title&rsquo;s DNA — genres, themes, studio, era and format — so
-            neighbours in the sky are neighbours in taste. Constellations were discovered from the catalogue,
+            neighbours in the sky are usually neighbours in taste. Constellations were discovered from the catalogue,
             not drawn by hand. Drag to travel, scroll to zoom, click a star to open it, or draw your own.
             Switch on <span className="font-semibold text-mist">My taste</span> to see your own library as territory on the map,
             or <span className="font-semibold text-mist">Starpath</span> to route between any two stars through the families between them.
