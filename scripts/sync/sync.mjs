@@ -13,13 +13,18 @@ import { normalizeAnime, slugify } from './normalize.mjs';
 import { buildIndexes } from '../indexing/build-indexes.mjs';
 import { validateDataset } from '../validation/validate.mjs';
 import { planUniverse, CAP, FORMATS, YEAR_SPAN, PAGE_CEILING } from './plan.mjs';
+import { shardBy, manifestFor, SHARD_COUNT } from '../indexing/shard.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const DATA_DIR = path.join(ROOT, 'public', 'data');
 const CACHE_DIR = path.join(ROOT, '.data-cache');
-const RAW_CACHE = path.join(CACHE_DIR, 'raw-records.json');
+/** Append-only checkpoint of pages already fetched and normalized, so a sweep
+ *  that hits the time budget can be picked up by the next run instead of being
+ *  thrown away. One JSON object per line: {label, at, records[]}. */
+const RECORDS_CACHE = path.join(CACHE_DIR, 'records.jsonl');
+const CHECKPOINT_MAX_AGE_MS = 12 * 3600 * 1000;
 const DETAIL_CACHE = path.join(CACHE_DIR, 'detail-map.json');
-const RESUME = process.env.ANIVERSE_RESUME === '1';
+const RESUME = process.env.ANIVERSE_RESUME === '1'; // detail cache only
 async function readJsonSafe(file, fallback) {
   try { return JSON.parse(await fs.readFile(file, 'utf8')); } catch { return fallback; }
 }
@@ -132,6 +137,7 @@ async function main() {
   await fs.mkdir(CACHE_DIR, { recursive: true });
   let plan = buildPlan();
   let expected = 0;
+  let cappedPartitions = [];
   if (!QUICK) {
     // Full mode replaces the slices: the partitions are disjoint and exhaustive,
     // so re-walking the popularity slices on top would only re-fetch records the
@@ -143,6 +149,7 @@ async function main() {
       log,
     });
     expected = universe.announced;
+    cappedPartitions = universe.capped;
     log(`Universe planned: ${plan.length} pages across ${universe.partitions} partitions; partitions announce at least ${universe.announced.toLocaleString()} entries.`);
     if (universe.capped.length) {
       log(`  hit the ${CAP.toLocaleString()} ceiling and had to be split: ${universe.capped.slice(0, 12).join(', ')}${universe.capped.length > 12 ? ` (+${universe.capped.length - 12} more)` : ''}; ~${universe.undated} entries in them carry no air date and cannot be reached by year`);
@@ -152,52 +159,90 @@ async function main() {
     log(`Quick sync: ${plan.length} planned slices (sweep skipped).`);
   }
 
-  const rawById = new Map();
+  // Records are normalized as each page lands rather than after the whole sweep:
+  // a full sweep is tens of thousands of Media objects with tags, synopses and
+  // relation edges, and holding all of them is what makes a big sync run out of
+  // memory. Normalizing per page keeps only the catalogue record (~4 KB), and
+  // the same pages are appended to a checkpoint so the run can resume.
+  const recordsById = new Map();
+  const studioIds = new Map();
+  const doneLabels = new Set();
   let errors = 0;
-  const cachedRaw = RESUME ? await readJsonSafe(RAW_CACHE, null) : null;
-  if (Array.isArray(cachedRaw) && cachedRaw.length > 500) {
-    for (const m of cachedRaw) if (m?.id) rawById.set(m.id, m);
-    log(`Resume mode: loaded ${rawById.size} cached raw records (skipping fetch).`);
-  } else {
-    const runPlan = async (jobs, label) => {
-      log(`Fetching ${jobs.length} ${label} from AniList GraphQL...`);
-      let done = 0;
-      const results = await mapWithConcurrency(jobs, 2, async (job) => {
-        if (timeLeftMs() < 2 * 60000) return [];
-        const media = await fetchPage(job);
-        for (const m of media) if (m?.id && !rawById.has(m.id)) rawById.set(m.id, m);
-        done++;
-        if (done % 25 === 0) log(`  ${done}/${jobs.length} pages (${rawById.size} unique, ${Math.round(timeLeftMs() / 60000)} min left)`);
-        return media;
-      });
-      for (const r of results) {
-        if (r?.__error) { errors++; log('  page error:', r.__error); continue; }
-        for (const m of r || []) {
-          if (m?.id && !rawById.has(m.id)) rawById.set(m.id, m);
-        }
-      }
-    };
+  let pagesFetched = 0;
 
-    await runPlan(plan, 'pages');
-    log(`Fetched ${rawById.size} unique anime (${errors} page errors).`);
-
-    // Honest coverage report: partitions are disjoint, so their sum is the size
-    // of the catalogue AniList will admit to; anything the API clamped shows up
-    // as the gap between that and what actually landed.
-    // Capped partitions only announce a lower bound, so a ratio above 100% is not
-    // an error — it means the split recovered records the announcement hid.
-    log(`Coverage: ${rawById.size.toLocaleString()} unique anime recovered; the partitions announce at least ${expected.toLocaleString()}.`);
-    if (expected > 0 && rawById.size < expected * 0.9) {
-      log('  WARNING: well short of the announced partitions — see page errors above.');
+  const checkpointAge = await fs.stat(RECORDS_CACHE).then((st) => Date.now() - st.mtimeMs).catch(() => Infinity);
+  if (checkpointAge < CHECKPOINT_MAX_AGE_MS) {
+    const raw = await fs.readFile(RECORDS_CACHE, 'utf8').catch(() => '');
+    let lines = 0;
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const entry = JSON.parse(line);
+        if (entry?.label) doneLabels.add(entry.label);
+        for (const record of entry?.records || []) if (record?.id) recordsById.set(record.id, record);
+        lines += 1;
+      } catch { /* torn last line from a killed run: ignore it */ }
     }
-
-    // Checkpoint immediately so later stages can resume after any failure.
-    await fs.writeFile(RAW_CACHE, JSON.stringify([...rawById.values()]));
-    log('Checkpoint written: raw records cache.');
+    if (lines) log(`Resuming: ${recordsById.size} records from ${lines} checkpointed pages (${Math.round(checkpointAge / 60000)} min old); those pages will not be re-fetched.`);
+  } else {
+    await fs.rm(RECORDS_CACHE, { force: true });
   }
 
-  const usedSlugs = new Set();
-  const catalog = [...rawById.values()].map((raw) => normalizeAnime(raw, usedSlugs));
+  const scratchSlugs = new Set();
+  let pendingLines = [];
+  let flushChain = Promise.resolve();
+  const flushCheckpoint = () => {
+    if (!pendingLines.length) return flushChain;
+    const payload = pendingLines.join('');
+    pendingLines = [];
+    flushChain = flushChain.then(() => fs.appendFile(RECORDS_CACHE, payload)).catch((err) => log('  checkpoint write failed:', err.message));
+    return flushChain;
+  };
+
+  const runPlan = async (jobs, label) => {
+    const todo = jobs.filter((job) => !doneLabels.has(job.label));
+    const skipped = jobs.length - todo.length;
+    log(`Fetching ${todo.length} ${label} from AniList GraphQL${skipped ? ` (${skipped} already checkpointed)` : ''}...`);
+    let done = 0;
+    let stopped = false;
+    const results = await mapWithConcurrency(todo, 2, async (job) => {
+      if (timeLeftMs() < 2 * 60000) { stopped = true; return { __budget: true }; }
+      const media = await fetchPage(job);
+      const fresh = [];
+      for (const m of media) {
+        if (!m?.id || recordsById.has(m.id)) continue;
+        for (const st of m.studios?.nodes || []) if (st?.name && !studioIds.has(st.name)) studioIds.set(st.name, st.id);
+        const record = normalizeAnime(m, scratchSlugs);
+        recordsById.set(record.id, record);
+        fresh.push(record);
+      }
+      doneLabels.add(job.label);
+      if (fresh.length) pendingLines.push(`${JSON.stringify({ label: job.label, at: new Date().toISOString(), records: fresh })}\n`);
+      pagesFetched += 1;
+      done += 1;
+      if (done % 20 === 0) {
+        const heap = Math.round(process.memoryUsage().heapUsed / 1048576);
+        log(`  ${done}/${todo.length} pages · ${recordsById.size.toLocaleString()} records · ${heap} MB heap · ${Math.round(timeLeftMs() / 60000)} min left`);
+        flushCheckpoint();
+      }
+      return { fetched: media.length };
+    });
+    await flushCheckpoint();
+    for (const r of results) {
+      if (r?.__error) { errors += 1; log('  page error:', r.__error); }
+    }
+    if (stopped) log('  time budget reached — stopping here; the checkpoint lets the next run continue.');
+  };
+
+  await runPlan(plan, QUICK ? 'pages' : 'partitions');
+  log(`Fetched ${recordsById.size.toLocaleString()} unique anime (${errors} page errors, ${pagesFetched} pages this run).`);
+  log(`Coverage: ${recordsById.size.toLocaleString()} unique anime recovered; the partitions announce at least ${expected.toLocaleString()}.`);
+  if (expected > 0 && recordsById.size < expected * 0.9) {
+    log('  WARNING: well short of the announced partitions — see page errors above.');
+  }
+
+  const catalog = [...recordsById.values()];
+  recordsById.clear();
   // Ensure deterministic slug assignment by popularity so canonical titles win collisions.
   catalog.sort((a, b) => b.popularity - a.popularity);
   const usedSlugs2 = new Set();
@@ -279,13 +324,8 @@ async function main() {
       studioCounts.get(key).count++;
     }
   }
-  // Look up AniList studio IDs from raw records
-  const studioIdByName = new Map();
-  for (const raw of rawById.values()) {
-    for (const s of raw.studios?.nodes || []) {
-      if (s.name && !studioIdByName.has(s.name)) studioIdByName.set(s.name, s.id);
-    }
-  }
+  // Studio ids were captured while normalizing; no raw records are kept.
+  const studioIdByName = studioIds;
   const topStudios = [...studioCounts.values()]
     .sort((a, b) => b.count - a.count).slice(0, 90)
     .map((s) => ({ ...s, id: studioIdByName.get(s.name) }))
@@ -324,7 +364,11 @@ async function main() {
     pageErrors: errors,
     apiRequests: getRequestStats().requestCount,
     retries: getRequestStats().retryCount,
-    recordsFetched: rawById.size,
+    recordsFetched: catalog.length,
+    // How the full sweep was planned, so the site can state its own coverage
+    // honestly rather than implying the catalogue is everything that exists.
+    partitionsAnnounced: expected || null,
+    partitionsCapped: cappedPartitions.length ? cappedPartitions : null,
     enrichedRecords: Object.keys(detailMap).length,
     status: 'success',
   };
@@ -347,6 +391,13 @@ async function main() {
   // by the anime page. Indexes above were built from the full records.
   const slimCatalog = catalog.map(({ description, relations, externalLinks, ...rest }) => rest);
   await writeJson('catalog.json', slimCatalog);
+
+  // Same catalogue, split by id so the client can stream it: ten thousand
+  // titles already cost a 14 MB parse after first paint, and the full sweep is
+  // several times that. The manifest is what tells the client how to ask for it.
+  const shards = shardBy(slimCatalog, SHARD_COUNT);
+  for (let i = 0; i < shards.length; i += 1) await writeJson(`catalog-${i}.json`, shards[i]);
+  await writeJson('catalog-manifest.json', manifestFor(shards, SHARD_COUNT));
 
   // Fast first paint: a small catalogue containing the most popular titles plus
   // everything currently airing or upcoming. The client renders shelves, search

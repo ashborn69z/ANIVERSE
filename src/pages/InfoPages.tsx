@@ -81,6 +81,36 @@ export function DataStatusPage() {
 
       {tab === 'coverage' && (
         <div className="mt-5 grid gap-6 lg:grid-cols-2">
+          <section className="rounded-3xl border border-line bg-panel/50 p-5" aria-label="Catalogue completeness">
+            <h2 className="font-display text-base font-bold text-mist">Is this everything?</h2>
+            <p className="mt-1 text-xs text-muted">
+              Every title is enumerated straight from AniList, partitioned by format and year so the 5,000-record
+              ceiling its API imposes cannot truncate the sweep. This is what that covers.
+            </p>
+            <dl className="mt-3 grid grid-cols-2 gap-2">
+              {[
+                { label: 'Titles in catalogue', value: s.totalIndexed },
+                { label: 'Visible in browse', value: s.publicIndexed },
+                { label: 'Adult (kept, gated)', value: s.adultIndexed },
+                { label: 'AniList announces at least', value: sync.partitionsAnnounced ?? s.totalIndexed },
+              ].map((x) => (
+                <div key={x.label} className="rounded-2xl bg-black/25 px-3 py-3 ring-1 ring-white/5">
+                  <dd className="font-display text-lg font-black text-mist">{fmtNumber(x.value)}</dd>
+                  <dt className="text-[10px] font-bold uppercase tracking-wider text-muted">{x.label}</dt>
+                </div>
+              ))}
+            </dl>
+            {sync.partitionsAnnounced ? (
+              <p className="mt-3 text-xs text-muted">
+                {s.totalIndexed >= sync.partitionsAnnounced
+                  ? `The sweep recovered more than the announced floor — ${fmtNumber(s.totalIndexed - sync.partitionsAnnounced)} titles the clamped counters never admitted to.`
+                  : `Still short by ${fmtNumber(sync.partitionsAnnounced - s.totalIndexed)} of the announced floor.`}
+                {sync.partitionsCapped?.length ? ` Partitions that hit the ceiling and were split further: ${sync.partitionsCapped.slice(0, 6).join(', ')}${sync.partitionsCapped.length > 6 ? '…' : ''}.` : ''}
+              </p>
+            ) : (
+              <p className="mt-3 text-xs text-muted">The last sync ran in slice mode, so no partitioned count is available.</p>
+            )}
+          </section>
           <section className="rounded-3xl border border-line bg-panel/50 p-5" aria-label="Artwork and score coverage">
             <h2 className="font-display text-base font-bold text-mist">Metadata coverage</h2>
             <p className="mt-1 text-xs text-muted">Computed from actual indexed records — titles without artwork display a branded ANIVERSE placeholder.</p>

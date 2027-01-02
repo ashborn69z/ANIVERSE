@@ -12,7 +12,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  *  pacing interval so parallel workers stay comfortably under the limit. */
 let paceChain = Promise.resolve();
 let lastStart = 0;
-function pace(minIntervalMs = 750) {
+function pace(minIntervalMs = 900) {
   const task = paceChain.then(async () => {
     const wait = Math.max(0, lastStart + minIntervalMs - Date.now());
     if (wait > 0) await sleep(wait);
