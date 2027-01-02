@@ -12,6 +12,7 @@ import { anilistQuery, aliasedQuery, mapWithConcurrency, getRequestStats } from 
 import { normalizeAnime, slugify } from './normalize.mjs';
 import { buildIndexes } from '../indexing/build-indexes.mjs';
 import { validateDataset } from '../validation/validate.mjs';
+import { planUniverse, CAP, FORMATS, YEAR_SPAN, PAGE_CEILING } from './plan.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const DATA_DIR = path.join(ROOT, 'public', 'data');
@@ -54,45 +55,23 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $status: MediaStatus,
   }
 }`;
 
-/**
- * Full-catalogue sweep.
- *
- * The slice plan below answers "what is popular, new, or in this format"; it can
- * never answer "what exists". To enumerate everything, walk the id-sorted pages
- * until AniList says there are no more. AniList caps how deep `Page` may go, so
- * the walk stops at the ceiling and the remainder is filled by year windows
- * (`seasonYear` is a filter that certainly exists — `id_greater` is not part of
- * `MediaFilter`, which is exactly how the first attempt at this failed).
- */
-const PROBE_QUERY = `query {
-  Page(page: 1, perPage: 50) {
-    pageInfo { total lastPage hasNextPage }
-    media(type: ANIME, sort: [ID]) { id }
-  }
-}`;
-
-const YEAR_COUNT_QUERY = `query ($year: Int) {
+// Counts one partition of the catalogue. AniList clamps this at 5,000, which is
+// exactly the signal that a partition needs splitting again (see plan.mjs).
+const COUNT_QUERY = `query ($seasonYear: Int, $format: MediaFormat, $status: MediaStatus) {
   Page(page: 1, perPage: 1) {
     pageInfo { total }
-    media(type: ANIME, seasonYear: $year, sort: [ID]) { id }
+    media(type: ANIME, sort: [ID], seasonYear: $seasonYear, format: $format, status: $status) { id }
   }
 }`;
 
-const PAGE_CEILING = 500; // AniList refuses very deep pages; fill beyond with years
-const YEAR_SPAN = [1940, 2035];
-
-async function planSweep(plan) {
-  const probe = await anilistQuery(PROBE_QUERY);
-  const total = probe?.Page?.pageInfo?.total ?? 0;
-  const lastPage = probe?.Page?.pageInfo?.lastPage ?? Math.ceil(total / 50);
-  const walk = Math.min(lastPage, PAGE_CEILING);
-  for (let page = 1; page <= walk; page += 1) {
-    plan.push({ label: `sweep:${page}`, variables: { sort: ['ID'], page, perPage: 50 } });
-  }
-  log(`Sweep walk: ${walk} pages (${walk * 50} entries), AniList reports ${total.toLocaleString()} total.`);
-
-  return total;
+async function countOf(filter = {}) {
+  const data = await anilistQuery(COUNT_QUERY, filter);
+  return data?.Page?.pageInfo?.total ?? 0;
 }
+
+/** Soft deadline: a timed-out job commits nothing, so finish early instead. */
+const BUDGET_MS = (Number(process.env.ANIVERSE_SYNC_BUDGET_MIN) || 100) * 60000;
+const timeLeftMs = () => BUDGET_MS - (Date.now() - START);
 
 const QUICK = process.env.ANIVERSE_QUICK_SYNC === '1' || process.argv.includes('--quick');
 
@@ -154,12 +133,21 @@ async function main() {
   let plan = buildPlan();
   let expected = 0;
   if (!QUICK) {
-    // The sweep supersedes the slices: it enumerates every anime AniList holds,
-    // not just the ones that sort well. Slices stay available via --quick.
+    // Full mode replaces the slices: the partitions are disjoint and exhaustive,
+    // so re-walking the popularity slices on top would only re-fetch records the
+    // enumeration already holds. The shrink guard below is the safety net.
     plan = [];
-    log('Full sweep: enumerating the entire AniList anime database by id...');
-    expected = await planSweep(plan);
-    log(`Sweep planned: ${plan.length} pages covering an announced ${expected.toLocaleString()} entries.`);
+    log('Full sweep: counting every partition of the AniList anime database...');
+    const universe = await planUniverse(countOf, (job) => plan.push(job), {
+      canContinue: () => timeLeftMs() > 5 * 60000,
+      log,
+    });
+    expected = universe.announced;
+    log(`Universe planned: ${plan.length} pages across ${universe.partitions} partitions; partitions announce at least ${universe.announced.toLocaleString()} entries.`);
+    if (universe.capped.length) {
+      log(`  hit the ${CAP.toLocaleString()} ceiling and had to be split: ${universe.capped.slice(0, 12).join(', ')}${universe.capped.length > 12 ? ` (+${universe.capped.length - 12} more)` : ''}; ~${universe.undated} entries in them carry no air date and cannot be reached by year`);
+    }
+    log(`  budget: ${Math.round(BUDGET_MS / 60000)} min, ${Math.round(timeLeftMs() / 60000)} min left.`);
   } else {
     log(`Quick sync: ${plan.length} planned slices (sweep skipped).`);
   }
@@ -175,9 +163,11 @@ async function main() {
       log(`Fetching ${jobs.length} ${label} from AniList GraphQL...`);
       let done = 0;
       const results = await mapWithConcurrency(jobs, 2, async (job) => {
+        if (timeLeftMs() < 2 * 60000) return [];
         const media = await fetchPage(job);
+        for (const m of media) if (m?.id && !rawById.has(m.id)) rawById.set(m.id, m);
         done++;
-        if (done % 30 === 0) log(`  ${done}/${jobs.length} pages`);
+        if (done % 25 === 0) log(`  ${done}/${jobs.length} pages (${rawById.size} unique, ${Math.round(timeLeftMs() / 60000)} min left)`);
         return media;
       });
       for (const r of results) {
@@ -191,22 +181,16 @@ async function main() {
     await runPlan(plan, 'pages');
     log(`Fetched ${rawById.size} unique anime (${errors} page errors).`);
 
-    // Deep pages can come back empty without the probe admitting it, so check
-    // the haul against the announced total and recover the shortfall by year.
-    if (!QUICK && expected > 0 && rawById.size < expected * 0.98) {
-      log(`Short of the announced catalogue (${rawById.size}/${expected}) — filling by year windows.`);
-      const fill = [];
-      for (let year = YEAR_SPAN[0]; year <= YEAR_SPAN[1]; year += 1) {
-        const data = await anilistQuery(YEAR_COUNT_QUERY, { year });
-        const count = data?.Page?.pageInfo?.total ?? 0;
-        const pages = Math.min(Math.ceil(count / 50), PAGE_CEILING);
-        for (let page = 1; page <= pages; page += 1) {
-          fill.push({ label: `year:${year}`, variables: { sort: ['ID'], seasonYear: year, page, perPage: 50 } });
-        }
-      }
-      await runPlan(fill, 'year-fill pages');
-      log(`After year fill: ${rawById.size} unique anime (${errors} page errors).`);
+    // Honest coverage report: partitions are disjoint, so their sum is the size
+    // of the catalogue AniList will admit to; anything the API clamped shows up
+    // as the gap between that and what actually landed.
+    // Capped partitions only announce a lower bound, so a ratio above 100% is not
+    // an error — it means the split recovered records the announcement hid.
+    log(`Coverage: ${rawById.size.toLocaleString()} unique anime recovered; the partitions announce at least ${expected.toLocaleString()}.`);
+    if (expected > 0 && rawById.size < expected * 0.9) {
+      log('  WARNING: well short of the announced partitions — see page errors above.');
     }
+
     // Checkpoint immediately so later stages can resume after any failure.
     await fs.writeFile(RAW_CACHE, JSON.stringify([...rawById.values()]));
     log('Checkpoint written: raw records cache.');
@@ -224,6 +208,18 @@ async function main() {
     a.slug = slug;
     usedSlugs2.add(slug);
   }
+
+  // A truncated sweep must never delete titles from the live catalogue: compare
+  // against what is already published and refuse to shrink it silently.
+  const publishedMeta = await readJsonSafe(path.join(DATA_DIR, 'meta.json'), null);
+  const published = publishedMeta?.stats?.totalIndexed ?? 0;
+  if (!process.env.ANIVERSE_ALLOW_SHRINK && published > 0 && catalog.length < published * 0.95) {
+    throw new Error(
+      `Refusing to publish ${catalog.length} titles over the ${published} already live `
+      + `(${published - catalog.length} would disappear). Re-run, or set ANIVERSE_ALLOW_SHRINK=1 to accept the loss.`,
+    );
+  }
+  if (published > 0) log(`Guard passed: ${catalog.length} titles vs ${published} already published.`);
 
   // Enrichment for high-value entries: characters, staff, recommendations.
   const priority = [...catalog]
