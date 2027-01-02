@@ -20,7 +20,7 @@ const RELATION_ORDER = ['PREQUEL', 'SEQUEL', 'PARENT', 'SIDE_STORY', 'SPIN_OFF',
 
 export function AnimeDetailPage() {
   const { slug } = useParams();
-  const { ready, settings, personal, updatePersonal, collections, createCollection, toggleInCollection } = useApp();
+  const { ready, settings, personal, updatePersonal, collections, createCollection, toggleInCollection, dataVersion } = useApp();
   const [tab, setTab] = useState<Tab>('Overview');
   const [detail, setDetail] = useState<DetailData | null>(null);
   const [detailLoading, setDetailLoading] = useState(true);
@@ -32,7 +32,7 @@ export function AnimeDetailPage() {
   const anime = useMemo(() => {
     if (!slug) return undefined;
     return dataStore.bySlug.get(slug) || (/\d+/.test(slug) ? dataStore.byId.get(Number(slug)) : undefined);
-  }, [slug, ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [slug, ready, dataVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     document.title = anime ? `${anime.title} — ANIVERSE` : 'ANIVERSE — Every Story. Every World. Every Anime.';

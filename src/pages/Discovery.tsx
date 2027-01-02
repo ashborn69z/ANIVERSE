@@ -277,8 +277,8 @@ function HiddenGemDetector({ pool }: { pool: Anime[] }) {
 }
 
 export function DiscoveryPage() {
-  const { ready, settings } = useApp();
-  const pool = useMemo(() => dataStore.publicCatalog(settings.showAdult).filter((a) => a.cover), [ready, settings.showAdult]); // eslint-disable-line react-hooks/exhaustive-deps
+  const { ready, settings, dataVersion } = useApp();
+  const pool = useMemo(() => dataStore.publicCatalog(settings.showAdult).filter((a) => a.cover), [ready, settings.showAdult, dataVersion]); // eslint-disable-line react-hooks/exhaustive-deps
   const [randomPick, setRandomPick] = useState<Anime | null>(null);
 
   return (

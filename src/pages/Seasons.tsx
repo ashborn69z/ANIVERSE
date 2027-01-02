@@ -11,9 +11,9 @@ import { currentSeasonKey, seasonOf } from '../utils/format';
 const SEASON_ORDER: Record<string, number> = { Winter: 0, Spring: 1, Summer: 2, Fall: 3 };
 
 export function SeasonsIndex() {
-  const { ready, settings } = useApp();
+  const { ready, settings, dataVersion } = useApp();
   const [query, setQuery] = useState('');
-  const catalog = useMemo(() => dataStore.publicCatalog(settings.showAdult), [ready, settings.showAdult]); // eslint-disable-line react-hooks/exhaustive-deps
+  const catalog = useMemo(() => dataStore.publicCatalog(settings.showAdult), [ready, settings.showAdult, dataVersion]); // eslint-disable-line react-hooks/exhaustive-deps
   const byId = dataStore.byId;
 
   const seasons = useMemo(() => {
@@ -74,11 +74,11 @@ export function SeasonsIndex() {
 
 export function SeasonDetail() {
   const { key } = useParams();
-  const { ready, settings } = useApp();
+  const { ready, settings, dataVersion } = useApp();
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState('popularity');
 
-  const season = useMemo(() => (dataStore.seasons || []).find((s) => s.key === key), [key, ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  const season = useMemo(() => (dataStore.seasons || []).find((s) => s.key === key), [key, ready, dataVersion]); // eslint-disable-line react-hooks/exhaustive-deps
   const titles = useMemo(() => {
     if (!season) return [];
     const allowed = settings.showAdult ? null : (a: { isAdult: boolean }) => !a.isAdult;
