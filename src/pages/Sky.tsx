@@ -488,15 +488,21 @@ export function Sky() {
     // constellation names, drawn under the stars
     if (showLabels && v.scale > 0.45) {
       ctx.textAlign = 'center';
-      ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
+      // names shrink as you zoom out so 16 of them still fit, and gain a dark
+      // halo so they stay legible over the brightest nebula cores
+      const nameScale = Math.max(0.8, Math.min(1.6, 1.45 - Math.log10(Math.max(v.scale, 0.5)) * 1.1));
+      ctx.font = `700 ${Math.round(10 * nameScale)}px ui-sans-serif, system-ui, sans-serif`;
+      ctx.shadowColor = 'rgba(3,5,10,0.95)';
+      ctx.shadowBlur = 7;
       for (const c of sky.clusters) {
         const p = toScreen(c.cx, c.cy);
         if (p.x < -60 || p.y < -20 || p.x > w + 60 || p.y > h + 20) continue;
-        ctx.fillStyle = `${c.color}cc`;
-        ctx.globalAlpha = 0.75;
+        ctx.fillStyle = `${c.color}dd`;
+        ctx.globalAlpha = 0.85;
         ctx.fillText(c.label.toUpperCase().split('').join('\u200a'), p.x, p.y);
         ctx.globalAlpha = 1;
       }
+      ctx.shadowBlur = 0;
     }
 
     // shared / saved constellations
