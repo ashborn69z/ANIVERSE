@@ -27,13 +27,11 @@ const log = (...a) => console.log(`[sync ${((Date.now() - START) / 1000).toFixed
 
 const MEDIA_QUERY = `
 query ($page: Int, $perPage: Int, $sort: [MediaSort], $status: MediaStatus,
-       $format: MediaFormat, $seasonYear: Int, $season: MediaSeason,
-       $idGreater: Int, $idLesser: Int) {
+       $format: MediaFormat, $seasonYear: Int, $season: MediaSeason) {
   Page(page: $page, perPage: $perPage) {
     pageInfo { total hasNextPage currentPage lastPage }
     media(type: ANIME, sort: $sort, status: $status, format: $format,
-          seasonYear: $seasonYear, season: $season,
-          id_greater: $idGreater, id_lesser: $idLesser) {
+          seasonYear: $seasonYear, season: $season) {
       id idMal title { english romaji native userPreferred }
       synonyms description(asHtml: false) format status episodes duration
       season seasonYear startDate { year month day } endDate { year month day }
@@ -60,41 +58,40 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $status: MediaStatus,
  * Full-catalogue sweep.
  *
  * The slice plan below answers "what is popular, new, or in this format"; it can
- * never answer "what exists". AniList will not hand over 25,000 records in one
- * page set, and its `lastPage` is capped, so the sweep walks the id space
- * instead: ask how many anime sit in a window, split the window until it fits,
- * then paginate it. Windows are half-open on both ends so no record can fall
- * between two of them.
+ * never answer "what exists". To enumerate everything, walk the id-sorted pages
+ * until AniList says there are no more. AniList caps how deep `Page` may go, so
+ * the walk stops at the ceiling and the remainder is filled by year windows
+ * (`seasonYear` is a filter that certainly exists — `id_greater` is not part of
+ * `MediaFilter`, which is exactly how the first attempt at this failed).
  */
-const COUNT_QUERY = `query ($lo: Int, $hi: Int) {
-  Page(page: 1, perPage: 1) {
-    pageInfo { total }
-    media(type: ANIME, id_greater: $lo, id_lesser: $hi, sort: [ID]) { id }
+const PROBE_QUERY = `query {
+  Page(page: 1, perPage: 50) {
+    pageInfo { total lastPage hasNextPage }
+    media(type: ANIME, sort: [ID]) { id }
   }
 }`;
 
-const SWEEP_WINDOW_LIMIT = 4000; // records per window before splitting
-const SWEEP_MAX_ID = 5_000_000;
-
-async function countRange(lo, hi) {
-  const data = await anilistQuery(COUNT_QUERY, { lo, hi });
-  return data?.Page?.pageInfo?.total ?? 0;
-}
-
-async function planSweep(plan, lo = 0, hi = SWEEP_MAX_ID, depth = 0) {
-  const total = await countRange(lo, hi);
-  if (!total) return 0;
-  if (total <= SWEEP_WINDOW_LIMIT || depth >= 16) {
-    const pages = Math.ceil(total / 50);
-    for (let page = 1; page <= pages; page += 1) {
-      plan.push({ label: `sweep:${lo}-${hi}`, variables: { sort: ['ID'], idGreater: lo, idLesser: hi, page, perPage: 50 } });
-    }
-    return total;
+const YEAR_COUNT_QUERY = `query ($year: Int) {
+  Page(page: 1, perPage: 1) {
+    pageInfo { total }
+    media(type: ANIME, seasonYear: $year, sort: [ID]) { id }
   }
-  const mid = Math.floor((lo + hi) / 2);
-  const left = await planSweep(plan, lo, mid + 1, depth + 1);
-  const right = await planSweep(plan, mid + 1, hi, depth + 1);
-  return left + right;
+}`;
+
+const PAGE_CEILING = 500; // AniList refuses very deep pages; fill beyond with years
+const YEAR_SPAN = [1940, 2035];
+
+async function planSweep(plan) {
+  const probe = await anilistQuery(PROBE_QUERY);
+  const total = probe?.Page?.pageInfo?.total ?? 0;
+  const lastPage = probe?.Page?.pageInfo?.lastPage ?? Math.ceil(total / 50);
+  const walk = Math.min(lastPage, PAGE_CEILING);
+  for (let page = 1; page <= walk; page += 1) {
+    plan.push({ label: `sweep:${page}`, variables: { sort: ['ID'], page, perPage: 50 } });
+  }
+  log(`Sweep walk: ${walk} pages (${walk * 50} entries), AniList reports ${total.toLocaleString()} total.`);
+
+  return total;
 }
 
 const QUICK = process.env.ANIVERSE_QUICK_SYNC === '1' || process.argv.includes('--quick');
@@ -155,12 +152,13 @@ async function main() {
   await fs.mkdir(DATA_DIR, { recursive: true });
   await fs.mkdir(CACHE_DIR, { recursive: true });
   let plan = buildPlan();
+  let expected = 0;
   if (!QUICK) {
     // The sweep supersedes the slices: it enumerates every anime AniList holds,
     // not just the ones that sort well. Slices stay available via --quick.
     plan = [];
     log('Full sweep: enumerating the entire AniList anime database by id...');
-    const expected = await planSweep(plan);
+    expected = await planSweep(plan);
     log(`Sweep planned: ${plan.length} pages covering an announced ${expected.toLocaleString()} entries.`);
   } else {
     log(`Quick sync: ${plan.length} planned slices (sweep skipped).`);
@@ -173,21 +171,42 @@ async function main() {
     for (const m of cachedRaw) if (m?.id) rawById.set(m.id, m);
     log(`Resume mode: loaded ${rawById.size} cached raw records (skipping fetch).`);
   } else {
-    log(`Fetching ${plan.length} pages from AniList GraphQL...`);
-    let done = 0;
-    const results = await mapWithConcurrency(plan, 2, async (job) => {
-      const media = await fetchPage(job);
-      done++;
-      if (done % 30 === 0) log(`  ${done}/${plan.length} pages`);
-      return media;
-    });
-    for (const r of results) {
-      if (r?.__error) { errors++; log('  page error:', r.__error); continue; }
-      for (const m of r || []) {
-        if (m?.id && !rawById.has(m.id)) rawById.set(m.id, m);
+    const runPlan = async (jobs, label) => {
+      log(`Fetching ${jobs.length} ${label} from AniList GraphQL...`);
+      let done = 0;
+      const results = await mapWithConcurrency(jobs, 2, async (job) => {
+        const media = await fetchPage(job);
+        done++;
+        if (done % 30 === 0) log(`  ${done}/${jobs.length} pages`);
+        return media;
+      });
+      for (const r of results) {
+        if (r?.__error) { errors++; log('  page error:', r.__error); continue; }
+        for (const m of r || []) {
+          if (m?.id && !rawById.has(m.id)) rawById.set(m.id, m);
+        }
       }
-    }
+    };
+
+    await runPlan(plan, 'pages');
     log(`Fetched ${rawById.size} unique anime (${errors} page errors).`);
+
+    // Deep pages can come back empty without the probe admitting it, so check
+    // the haul against the announced total and recover the shortfall by year.
+    if (!QUICK && expected > 0 && rawById.size < expected * 0.98) {
+      log(`Short of the announced catalogue (${rawById.size}/${expected}) — filling by year windows.`);
+      const fill = [];
+      for (let year = YEAR_SPAN[0]; year <= YEAR_SPAN[1]; year += 1) {
+        const data = await anilistQuery(YEAR_COUNT_QUERY, { year });
+        const count = data?.Page?.pageInfo?.total ?? 0;
+        const pages = Math.min(Math.ceil(count / 50), PAGE_CEILING);
+        for (let page = 1; page <= pages; page += 1) {
+          fill.push({ label: `year:${year}`, variables: { sort: ['ID'], seasonYear: year, page, perPage: 50 } });
+        }
+      }
+      await runPlan(fill, 'year-fill pages');
+      log(`After year fill: ${rawById.size} unique anime (${errors} page errors).`);
+    }
     // Checkpoint immediately so later stages can resume after any failure.
     await fs.writeFile(RAW_CACHE, JSON.stringify([...rawById.values()]));
     log('Checkpoint written: raw records cache.');

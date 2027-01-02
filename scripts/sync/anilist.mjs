@@ -3,7 +3,8 @@
  * and batched aliased queries. Public API — no credentials required.
  * Respects AniList API terms: https://anilist.co/api/v2/docs
  */
-const ENDPOINT = 'https://graphql.anilist.co';
+// Overridable so the pipeline can be exercised against a mock server offline.
+const ENDPOINT = process.env.ANIVERSE_ANILIST_ENDPOINT || 'https://graphql.anilist.co';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
