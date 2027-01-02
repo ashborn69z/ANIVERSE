@@ -288,9 +288,14 @@ export function Sky() {
     const key = `${new Date().toISOString().slice(0, 10)}:journey`;
     let h = 2166136261;
     for (let i = 0; i < key.length; i += 1) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619); }
-    const a = sky.stars[Math.abs(h) % sky.stars.length];
-    const b = sky.stars[Math.abs(Math.imul(h, 7919) + 13) % sky.stars.length];
-    if (a.id === b.id) return null;
+    // Endpoints are drawn from the brightest stars so the journey starts and ends
+    // somewhere recognisable, and from different families so it actually travels.
+    const bright = [...sky.stars].sort((p, q) => q.b - p.b).slice(0, 240);
+    const a = bright[Math.abs(h) % bright.length];
+    const offset = Math.abs(Math.imul(h, 7919) + 13);
+    const others = bright.filter((s) => s.c !== a.c);
+    const b = others[offset % Math.max(others.length, 1)];
+    if (!a || !b || a.id === b.id) return null;
     return { from: a, to: b };
   }, [sky]);
 
