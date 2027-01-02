@@ -1,6 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Search, Home, LibraryBig, CalendarClock, Layers, Building2, Clapperboard, Shuffle, GitCompareArrows, UserRound, Database, Settings2, X, Moon, Sun, Circle, Check } from 'lucide-react';
+import { Search, Home, LibraryBig, CalendarClock, Layers, Building2, Clapperboard, Shuffle, GitCompareArrows, UserRound, Database, Settings2, X, Moon, Sun, Circle, Check, Telescope } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { dataStore } from '../services/dataService';
 import { Artwork } from './Artwork';
@@ -13,6 +13,7 @@ const NAV = [
   { to: '/seasons', label: 'Seasons', icon: Layers },
   { to: '/franchises', label: 'Franchises', icon: Clapperboard },
   { to: '/studios', label: 'Studios', icon: Building2 },
+  { to: '/sky', label: 'The Sky', icon: Telescope },
   { to: '/discovery', label: 'Discovery', icon: Shuffle },
   { to: '/my-universe', label: 'My Universe', icon: UserRound },
 ];
@@ -198,6 +199,14 @@ export function Layout() {
             ))}
           </nav>
           <div className="ml-auto flex items-center gap-2">
+            <NavLink
+              to="/sky"
+              aria-label="The Sky — every anime as a star"
+              className="group flex h-10 items-center gap-2 rounded-full border border-brand/50 bg-brand/10 px-3 text-sm font-semibold text-mist transition hover:border-electric hover:bg-brand/20 hover:shadow-glow"
+            >
+              <Telescope className="h-4 w-4 shrink-0 text-electric transition group-hover:rotate-12" aria-hidden />
+              <span className="hidden sm:inline">The Sky</span>
+            </NavLink>
             <button type="button" onClick={() => setSearchOpen(true)} className="flex h-10 items-center gap-2 rounded-full border border-line bg-panel/70 px-3 text-sm text-muted transition hover:border-brand hover:text-mist sm:min-w-[220px] sm:justify-start" aria-label="Open search">
               <Search className="h-4 w-4 shrink-0" aria-hidden />
               <span className="hidden sm:inline">Search the universe…</span>
@@ -253,7 +262,7 @@ export function Layout() {
           {[
             { to: '/', label: 'Home', icon: Home, end: true },
             { to: '/library', label: 'Library', icon: LibraryBig },
-            { to: '/upcoming', label: 'Upcoming', icon: CalendarClock },
+            { to: '/sky', label: 'Sky', icon: Telescope },
             { to: '/discovery', label: 'Discover', icon: Shuffle },
             { to: '/my-universe', label: 'Mine', icon: UserRound },
           ].map((item) => (

@@ -18,6 +18,7 @@ const CharactersPage = lazy(() => import('./pages/Characters').then((m) => ({ de
 const DiscoveryPage = lazy(() => import('./pages/Discovery').then((m) => ({ default: m.DiscoveryPage })));
 const MyUniversePage = lazy(() => import('./pages/MyUniverse').then((m) => ({ default: m.MyUniversePage })));
 const ComparePage = lazy(() => import('./pages/Compare').then((m) => ({ default: m.ComparePage })));
+const SkyPage = lazy(() => import('./pages/Sky').then((m) => ({ default: m.Sky })));
 const DataStatusPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.DataStatusPage })));
 const AboutPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.AboutPage })));
 const KnowledgePage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.KnowledgePage })));
@@ -83,6 +84,7 @@ export function App() {
                 <Route path="discovery" element={<DiscoveryPage />} />
                 <Route path="my-universe" element={<MyUniversePage />} />
                 <Route path="compare" element={<ComparePage />} />
+                <Route path="sky" element={<SkyPage />} />
                 <Route path="data-status" element={<DataStatusPage />} />
                 <Route path="about" element={<AboutPage />} />
                 <Route path="knowledge" element={<KnowledgePage />} />

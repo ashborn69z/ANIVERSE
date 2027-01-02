@@ -213,3 +213,37 @@ export interface AppSettings {
   showAdult: boolean;
   reduceMotion: boolean;
 }
+
+/** The Sky: one entry per public title, in a compact wire format. */
+export interface SkyStar {
+  id: number;
+  x: number;
+  y: number;
+  /** rendered radius, scaled from popularity */
+  r: number;
+  /** brightness 0..1, from community score */
+  b: number;
+  /** constellation index */
+  c: number;
+  /** rank within its constellation (1 = brightest) */
+  rank: number;
+}
+
+export interface SkyCluster {
+  i: number;
+  label: string;
+  abbr: string;
+  color: string;
+  count: number;
+  cx: number;
+  cy: number;
+}
+
+/** sky.json as written by scripts/indexing/build-sky.mjs */
+export interface SkyData {
+  generated: string;
+  count: number;
+  size: number;
+  clusters: SkyCluster[];
+  stars: SkyStar[];
+}
