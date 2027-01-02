@@ -13,6 +13,7 @@ import { normalizeAnime, slugify } from './normalize.mjs';
 import { buildIndexes } from '../indexing/build-indexes.mjs';
 import { validateDataset } from '../validation/validate.mjs';
 import { planUniverse, CAP, FORMATS, YEAR_SPAN, PAGE_CEILING } from './plan.mjs';
+import { shardBy, manifestFor, SHARD_COUNT } from '../indexing/shard.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const DATA_DIR = path.join(ROOT, 'public', 'data');
@@ -132,6 +133,7 @@ async function main() {
   await fs.mkdir(CACHE_DIR, { recursive: true });
   let plan = buildPlan();
   let expected = 0;
+  let cappedPartitions = [];
   if (!QUICK) {
     // Full mode replaces the slices: the partitions are disjoint and exhaustive,
     // so re-walking the popularity slices on top would only re-fetch records the
@@ -143,6 +145,7 @@ async function main() {
       log,
     });
     expected = universe.announced;
+    cappedPartitions = universe.capped;
     log(`Universe planned: ${plan.length} pages across ${universe.partitions} partitions; partitions announce at least ${universe.announced.toLocaleString()} entries.`);
     if (universe.capped.length) {
       log(`  hit the ${CAP.toLocaleString()} ceiling and had to be split: ${universe.capped.slice(0, 12).join(', ')}${universe.capped.length > 12 ? ` (+${universe.capped.length - 12} more)` : ''}; ~${universe.undated} entries in them carry no air date and cannot be reached by year`);
@@ -325,6 +328,10 @@ async function main() {
     apiRequests: getRequestStats().requestCount,
     retries: getRequestStats().retryCount,
     recordsFetched: rawById.size,
+    // How the full sweep was planned, so the site can state its own coverage
+    // honestly rather than implying the catalogue is everything that exists.
+    partitionsAnnounced: expected || null,
+    partitionsCapped: cappedPartitions.length ? cappedPartitions : null,
     enrichedRecords: Object.keys(detailMap).length,
     status: 'success',
   };
@@ -347,6 +354,13 @@ async function main() {
   // by the anime page. Indexes above were built from the full records.
   const slimCatalog = catalog.map(({ description, relations, externalLinks, ...rest }) => rest);
   await writeJson('catalog.json', slimCatalog);
+
+  // Same catalogue, split by id so the client can stream it: ten thousand
+  // titles already cost a 14 MB parse after first paint, and the full sweep is
+  // several times that. The manifest is what tells the client how to ask for it.
+  const shards = shardBy(slimCatalog, SHARD_COUNT);
+  for (let i = 0; i < shards.length; i += 1) await writeJson(`catalog-${i}.json`, shards[i]);
+  await writeJson('catalog-manifest.json', manifestFor(shards, SHARD_COUNT));
 
   // Fast first paint: a small catalogue containing the most popular titles plus
   // everything currently airing or upcoming. The client renders shelves, search

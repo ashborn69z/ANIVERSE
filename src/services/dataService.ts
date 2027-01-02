@@ -2,6 +2,9 @@ import type { Anime, AnimeDetail, AnimeMeta, EditorialCollection, Franchise, Sea
 
 const BASE = `${import.meta.env.BASE_URL || '/'}data/`;
 
+/** Written by the sync: how the catalogue is split for streaming. */
+type CatalogManifest = { count: number; total: number; shards: { file: string; count: number }[] };
+
 async function fetchJson<T>(file: string, fallback: T): Promise<T> {
   try {
     const res = await fetch(`${BASE}${file}`, { credentials: 'same-origin' });
@@ -123,27 +126,66 @@ class DataStore {
     return this.corePromise;
   }
 
-  /** Phase 2: the complete catalogue + franchise/studio/season indexes. */
+  /**
+   * Phase 2: the complete catalogue + franchise/studio/season indexes.
+   *
+   * A full sweep is tens of thousands of titles — tens of megabytes if it is all
+   * one document — so the catalogue ships as id buckets behind a manifest and is
+   * streamed two at a time. Each bucket re-indexes what has landed so far, which
+   * means search widens while the rest is still in flight instead of the page
+   * waiting on one giant parse. Older datasets without a manifest still load
+   * from the single catalog.json.
+   */
   async loadAll(): Promise<void> {
     await this.loadCore();
     if (this.fullLoaded) return;
     if (this.fullPromise) return this.fullPromise;
     this.fullPromise = (async () => {
-      const [catalog, franchises, studios, seasons] = await Promise.all([
-        fetchJson<Anime[]>('catalog.json', []),
+      const [manifest, franchises, studios, seasons] = await Promise.all([
+        fetchJson<CatalogManifest | null>('catalog-manifest.json', null),
         fetchJson<Franchise[]>('franchises.json', []),
         fetchJson<Studio[]>('studios.json', []),
         fetchJson<SeasonIndex[]>('seasons.json', []),
       ]);
-      if (catalog.length) this.index(catalog);
       this.franchises = franchises;
       this.studios = studios;
       this.seasons = seasons;
+      if (manifest?.shards?.length) {
+        await this.streamShards(manifest);
+      } else {
+        const catalog = await fetchJson<Anime[]>('catalog.json', []);
+        if (catalog.length) this.index(catalog);
+      }
       this.fullLoaded = true;
       this.phase = 'full';
       this.notify();
     })();
     return this.fullPromise;
+  }
+
+  /** Fetch the buckets two at a time, widening the index after each. */
+  private async streamShards(manifest: CatalogManifest): Promise<void> {
+    const buckets: Anime[][] = manifest.shards.map(() => []);
+    const queue = manifest.shards.map((shard, index) => ({ ...shard, index }));
+    let landed = 0;
+    const worker = async (): Promise<void> => {
+      for (let job = queue.shift(); job; job = queue.shift()) {
+        const records = await fetchJson<Anime[]>(job.file, []);
+        buckets[job.index] = records;
+        landed += records.length;
+        const merged = buckets.flat();
+        if (merged.length) {
+          this.index(merged);
+          this.notify();
+        }
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    if (!landed) {
+      // Manifest present but empty/unreachable: fall back to the single file.
+      const catalog = await fetchJson<Anime[]>('catalog.json', []);
+      if (catalog.length) this.index(catalog);
+    }
   }
 
   get loaded(): boolean {

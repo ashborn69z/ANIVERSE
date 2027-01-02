@@ -96,3 +96,29 @@ test('a single year that is itself capped is split again by status', async () =>
   // The ordinary year next door is still walked as one partition.
   assert.equal(jobs.filter((j) => j.variables.seasonYear === 2020).length, Math.ceil(120 / 50));
 });
+
+test('catalogue shards are disjoint, stable and complete', async () => {
+  const { shardBy, manifestFor, SHARD_COUNT } = await import('../scripts/indexing/shard.mjs');
+  const records = Array.from({ length: 1_000 }, (_, i) => ({ id: i * 37 + 1, title: `t${i}` }));
+  const shards = shardBy(records, SHARD_COUNT);
+  assert.equal(shards.length, SHARD_COUNT);
+  assert.equal(shards.reduce((n, s) => n + s.length, 0), records.length);
+  // Disjoint, and every record in the bucket its id implies.
+  const seen = new Set();
+  shards.forEach((shard, index) => {
+    for (const record of shard) {
+      assert.equal(record.id % SHARD_COUNT, index);
+      assert.ok(!seen.has(record.id));
+      seen.add(record.id);
+    }
+  });
+  // Stable: re-sharding a grown catalogue leaves existing buckets unchanged.
+  const grown = [...records, ...Array.from({ length: 50 }, (_, i) => ({ id: 900_000 + i }))];
+  const reshards = shardBy(grown, SHARD_COUNT);
+  shards.forEach((shard, index) => {
+    assert.deepEqual(reshards[index].slice(0, shard.length), shard);
+  });
+  const manifest = manifestFor(shards, SHARD_COUNT);
+  assert.equal(manifest.total, records.length);
+  assert.deepEqual(manifest.shards.map((s) => s.count), shards.map((s) => s.length));
+});
