@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Link2, Move, Footprints, Plus, RotateCcw, Trash2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { dataStore } from '../services/dataService';
+import { loadSky } from '../utils/sky';
 import { useApp } from '../context/AppContext';
 import type { SkyCluster, SkyData, SkyStar } from '../types/aniverse';
 
@@ -252,18 +253,10 @@ export function Sky() {
   // --- load the map
   useEffect(() => {
     let cancelled = false;
-    const base = `${import.meta.env.BASE_URL || '/'}data/`;
-    fetch(`${base}sky.json`, { credentials: 'same-origin' })
-      .then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
-      .then((wire: { generated: string; count: number; size: number; clusters: SkyCluster[]; stars: number[][] }) => {
-        // Stars travel as [id, x, y, r, b, c, rank] tuples to keep the payload
-        // small (~490 KB for 8.7k stars); expand to objects for the renderer.
-        const stars: SkyStar[] = wire.stars.map((row) => ({
-          id: row[0], x: row[1], y: row[2], r: row[3], b: row[4], c: row[5], rank: row[6],
-        }));
-        if (!cancelled) setSky({ ...wire, stars });
-      })
-      .catch(() => { if (!cancelled) setLoadError(true); });
+    loadSky().then((data) => {
+      if (cancelled) return;
+      if (data) setSky(data); else setLoadError(true);
+    });
     return () => { cancelled = true; };
   }, []);
 
@@ -287,6 +280,18 @@ export function Sky() {
     if (!cluster) return null;
     const picks = sky.stars.filter((s) => s.c === cluster.i).sort((a, b) => a.rank - b.rank).slice(0, 9);
     return { cluster, stars: picks };
+  }, [sky]);
+
+  // A journey for today, changing at midnight UTC — a reason to come back.
+  const journey = useMemo(() => {
+    if (!sky || sky.stars.length < 2) return null;
+    const key = `${new Date().toISOString().slice(0, 10)}:journey`;
+    let h = 2166136261;
+    for (let i = 0; i < key.length; i += 1) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619); }
+    const a = sky.stars[Math.abs(h) % sky.stars.length];
+    const b = sky.stars[Math.abs(Math.imul(h, 7919) + 13) % sky.stars.length];
+    if (a.id === b.id) return null;
+    return { from: a, to: b };
   }, [sky]);
 
   const indexById = useMemo(() => new Map(stars.map((s, i) => [s.id, i])), [stars]);
@@ -964,7 +969,27 @@ export function Sky() {
           {pathMode && (
             <section className="rounded-2xl border border-emerald-400/40 bg-panel/60 p-4" aria-label="Starpath">
               <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-emerald-300">Starpath</p>
-              {!pathStart && <p className="mt-1 text-xs leading-relaxed text-muted">Click any star to set the origin.</p>}
+              {!pathStart && (
+                <>
+                  <p className="mt-1 text-xs leading-relaxed text-muted">Click any star to set the origin.</p>
+                  {journey && (
+                    <button
+                      type="button"
+                      onClick={() => { setPathStart(journey.from); setPathEnd(journey.to); }}
+                      className="mt-2 w-full rounded-xl border border-emerald-400/40 bg-emerald-400/10 px-3 py-2 text-left text-[11px] font-semibold text-mist transition hover:bg-emerald-400/20"
+                    >
+                      Tonight&rsquo;s journey →{' '}
+                      <span className="text-emerald-300">
+                        {dataStore.byId.get(journey.from.id)?.title || designation(journey.from, clusters[journey.from.c])}
+                      </span>{' '}
+                      to{' '}
+                      <span className="text-emerald-300">
+                        {dataStore.byId.get(journey.to.id)?.title || designation(journey.to, clusters[journey.to.c])}
+                      </span>
+                    </button>
+                  )}
+                </>
+              )}
               {pathStart && !pathEnd && (
                 <p className="mt-1 text-xs leading-relaxed text-muted">
                   From <span className="font-semibold text-mist">{dataStore.byId.get(pathStart.id)?.title || designation(pathStart, clusters[pathStart.c])}</span>. Now click the destination.
@@ -1014,16 +1039,31 @@ export function Sky() {
             <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-muted">Discovered constellations</p>
             <ul className="mt-2 space-y-1">
               {clusters.slice().sort((a, b) => b.count - a.count).map((c) => (
-                <li key={c.i} className="flex items-center justify-between gap-2 text-xs">
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: c.color, boxShadow: `0 0 8px ${c.color}` }} />
-                    <span className="truncate text-slate-300">{c.label}</span>
-                  </span>
-                  <span className="shrink-0 font-mono text-[11px] text-muted">{c.count}</span>
+                <li key={c.i}>
+                  {(() => {
+                    const href = c.filter
+                      ? c.filter.kind === 'genre'
+                        ? `/library?genre=${encodeURIComponent(c.filter.value)}`
+                        : `/library?themes=${encodeURIComponent(c.filter.value)}`
+                      : '/library';
+                    return (
+                      <Link
+                        to={href}
+                        className="group flex items-center justify-between gap-2 rounded-lg px-1 py-1 text-xs transition hover:bg-white/5"
+                        title={c.filter ? `Open the ${c.label} family in the Library` : undefined}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: c.color, boxShadow: `0 0 8px ${c.color}` }} />
+                          <span className="truncate text-slate-300 group-hover:text-electric">{c.label}</span>
+                        </span>
+                        <span className="shrink-0 font-mono text-[11px] text-muted">{c.count}</span>
+                      </Link>
+                    );
+                  })()}
                 </li>
               ))}
             </ul>
-            <p className="mt-3 text-[11px] leading-relaxed text-muted">Each family is named by the signal that separates it from the rest of the catalogue.</p>
+            <p className="mt-3 text-[11px] leading-relaxed text-muted">Each family is named by the signal that separates it from the rest of the catalogue. Click one to open it in the Library.</p>
           </section>
 
           {personal.length > 0 && (
